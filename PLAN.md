@@ -10,7 +10,7 @@ from a memory card, after the first store feedback) 0.7.2 (strength
 estimate for a new master password and for entry passwords; 0.7.0 and
 0.7.1 were tagged but not released) and 0.8.0 (password report), all
 tested on the Jolla Phone, and 0.8.1 (one reworded sentence on the
-report page). 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
+report page; submitted 2026-11-28, waits for QA). 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
 passed QA and is in the Jolla Store (as of 2026-11-25).
 
 ## 1. Goal
@@ -538,6 +538,11 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   changes shown in the store cover the memory card, the strength rating
   and the password report; the message to QA explains the jump from
   0.5.3 and that a master password rated Poor is refused.
+- Update submitted 2026-11-28: 0.8.1 for aarch64 and armv7hl (both clean
+  in `sfdk check`; not tested on a device, the only change is one
+  sentence on the report page). It replaces 0.8.0, which was still in
+  QA, so the report page and the store text say the same about the
+  language limit. The description was rewritten in the first person.
 
 ### Phase 7 - Differentiation
 
