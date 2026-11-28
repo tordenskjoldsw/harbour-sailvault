@@ -1,3 +1,8 @@
+* Sat Nov 28 2026 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.8.1-1
+- The password report says more exactly where the rating falls short: it
+  is built on English word lists, so words of other languages are often
+  rated too high
+
 * Fri Nov 27 2026 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.8.0-1
 - Password report in Settings: the entries with a weak password, weakest
   first, and the passwords used in more than one entry
