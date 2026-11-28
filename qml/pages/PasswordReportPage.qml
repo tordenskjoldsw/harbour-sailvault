@@ -101,7 +101,7 @@ Page {
             Paragraph {
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.secondaryHighlightColor
-                text: qsTr("Passwords rated Poor or Weak, and passwords used in more than one entry. Entries in the recycle bin are left out. The rating knows English words only.")
+                text: qsTr("Passwords rated Poor or Weak, and passwords used in more than one entry. Entries in the recycle bin are left out. The rating is built on English word lists, so a password made of words in another language is often rated too high.")
             }
 
             Item {

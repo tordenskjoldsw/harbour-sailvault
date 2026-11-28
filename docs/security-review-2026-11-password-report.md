@@ -280,7 +280,8 @@ entries.
   password (F6). Audit and fuzzing found none.
 - In the dialogs the password is a Qt string, as before.
 - CPU registers and caches are not wiped.
-- The estimator rates English words only.
+- The estimator is built on English word lists, so a password made of
+  words in another language is often rated too high.
 
 ## Follow-up
 
