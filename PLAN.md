@@ -9,7 +9,8 @@ page), 0.5.2 (fixes from the security review before the submission),
 from a memory card, after the first store feedback) 0.7.2 (strength
 estimate for a new master password and for entry passwords; 0.7.0 and
 0.7.1 were tagged but not released) and 0.8.0 (password report), all
-tested on the Jolla Phone. 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
+tested on the Jolla Phone, and 0.8.1 (one reworded sentence on the
+report page). 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
 passed QA and is in the Jolla Store (as of 2026-11-25).
 
 ## 1. Goal
@@ -590,18 +591,19 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   excluded there, and with `keepassxc-cli` that it reads a mark SailVault
   wrote and keeps it on save. Not to be mentioned in the app or the
   store texts until it exists.
-- Wording of the language limit (for 0.8.1): the report page of 0.8.0
-  says "The rating knows English words only". That is too strong. The
-  estimator's lists are English Wikipedia words, names, film titles and
-  common passwords, and the last holds words of other languages too
-  ("passwort", "hallo", "schatz", "fussball"). Ordinary German words are
-  missing, so "der hund läuft über die strasse" gets 164 bits where "the
-  dog runs across the street" gets 79. Better: "The rating is built on
-  English word lists, so a password made of words in another language is
-  often rated too high."
 
 Decided:
 
+- Wording of the language limit (2026-11-28, in 0.8.1): the report page
+  of 0.8.0 said "The rating knows English words only". That was too
+  strong. The estimator's lists are English Wikipedia words, names, film
+  titles and common passwords, and the last holds words of other
+  languages too ("passwort", "hallo", "schatz", "fussball"). Ordinary
+  German words are missing, so "der hund läuft über die strasse" gets 164
+  bits where "the dog runs across the street" gets 79. The page now says
+  what the store text of 0.8.0 already said: "The rating is built on
+  English word lists, so a password made of words in another language is
+  often rated too high."
 - Password report (2026-11-27, for 0.8.0): a page that lists the entries
   with a password rated Poor or Weak, worst first, and the passwords used
   in more than one entry, like KeePassXC's Health Check. Entries that
