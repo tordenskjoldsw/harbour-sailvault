@@ -159,6 +159,10 @@ public:
     // locked. A lock or cancelPasswordReport stops it without a result.
     Q_INVOKABLE bool startPasswordReport();
     Q_INVOKABLE void cancelPasswordReport();
+    // Leaves an entry out of the password report or takes it in again, as
+    // KeePassXC's "Exclude from database reports", and saves. The first
+    // exclusion turns a KDBX 4.0 file into 4.1.
+    Q_INVOKABLE bool setExcludedFromReports(const QString &entryId, bool excluded);
     // Deletes a stored database with its key file and backups; refused
     // unless locked.
     Q_INVOKABLE bool removeDatabase(const QString &name);
@@ -223,7 +227,10 @@ signals:
     // userName, location, bits, quality (PasswordStrength.Quality) and
     // sharedWith, the number of other entries with the same password.
     // checked: how many passwords were rated.
-    void passwordReportFinished(const QVariantList &entries, int checked);
+    // excluded: the entries left out of the report, each with id, title,
+    // userName and location.
+    void passwordReportFinished(const QVariantList &entries, int checked,
+                                const QVariantList &excluded);
     void passwordReportFailed();
     void mergeFinished(int added, int modified, int moved, int deleted);
     void mergeNeedsPassword();

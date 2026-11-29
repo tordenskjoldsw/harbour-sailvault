@@ -1,7 +1,9 @@
 // The password report through the real Vault: the core's walk on the wiped
 // stack with the real estimator, and how a lock treats a report that is
 // still running (security review 2026-11, condition C3).
+#include <QDirIterator>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QGuiApplication>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -31,11 +33,15 @@ private slots:
     void init();
     void cleanup();
     void listsWeakAndSharedPasswords();
+    void anExcludedEntryLeavesTheReportUntilItIsTakenInAgain();
     void refusesEditsWhileItRuns();
     void aLockCancelsARunningReport();
 
 private:
     void add(const QString &title, const QString &password);
+    // Runs a report and returns the arguments of passwordReportFinished.
+    QVariantList report();
+    int storedMinorVersion() const;
 
     QScopedPointer<QTemporaryDir> m_home;
     QScopedPointer<Vault> m_vault;
@@ -102,6 +108,70 @@ void PasswordReportTest::listsWeakAndSharedPasswords()
         QCOMPARE(twin.value(QStringLiteral("quality")).toInt(), int(SV_QUALITY_EXCELLENT));
         QCOMPARE(twin.value(QStringLiteral("sharedWith")).toInt(), 1);
     }
+}
+
+QVariantList PasswordReportTest::report()
+{
+    QSignalSpy finished(m_vault.data(), &Vault::passwordReportFinished);
+    if (!m_vault->startPasswordReport() || !finished.wait(UnlockTimeoutMs))
+        return QVariantList();
+    return finished.first();
+}
+
+// The minor version in the header of the stored database, -1 without one.
+int PasswordReportTest::storedMinorVersion() const
+{
+    QDirIterator files(m_home->path(), QStringList(QStringLiteral("Test.kdbx")), QDir::Files,
+                       QDirIterator::Subdirectories);
+    if (!files.hasNext())
+        return -1;
+    QFile file(files.next());
+    if (!file.open(QIODevice::ReadOnly))
+        return -1;
+    const QByteArray start = file.read(10);
+    return start.size() == 10 ? uchar(start.at(8)) | uchar(start.at(9)) << 8 : -1;
+}
+
+void PasswordReportTest::anExcludedEntryLeavesTheReportUntilItIsTakenInAgain()
+{
+    add(QStringLiteral("Pin"), QStringLiteral("pin1"));
+    add(QStringLiteral("Other"), QStringLiteral("pin2"));
+    QCOMPARE(storedMinorVersion(), 0);
+
+    const QVariantList before = report();
+    QCOMPARE(before.size(), 3);
+    QCOMPARE(before.at(0).toList().size(), 2);
+    QCOMPARE(before.at(2).toList().size(), 0);
+    const QVariantMap pin = before.at(0).toList().at(0).toMap();
+    QCOMPARE(pin.value(QStringLiteral("title")).toString(), QStringLiteral("Pin"));
+    const QString pinId = pin.value(QStringLiteral("id")).toString();
+
+    QVERIFY(m_vault->setExcludedFromReports(pinId, true));
+    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->saving(), UnlockTimeoutMs);
+    // The mark is a KDBX 4.1 element, so the file is 4.1 now.
+    QCOMPARE(storedMinorVersion(), 1);
+
+    const QVariantList excluding = report();
+    QCOMPARE(excluding.size(), 3);
+    QCOMPARE(excluding.at(0).toList().size(), 1);
+    QCOMPARE(excluding.at(0).toList().at(0).toMap().value(QStringLiteral("title")).toString(),
+             QStringLiteral("Other"));
+    QCOMPARE(excluding.at(1).toInt(), 1);
+    const QVariantList excluded = excluding.at(2).toList();
+    QCOMPARE(excluded.size(), 1);
+    QCOMPARE(excluded.at(0).toMap().value(QStringLiteral("id")).toString(), pinId);
+    QCOMPARE(excluded.at(0).toMap().value(QStringLiteral("title")).toString(),
+             QStringLiteral("Pin"));
+
+    QVERIFY(m_vault->setExcludedFromReports(pinId, false));
+    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->saving(), UnlockTimeoutMs);
+    const QVariantList including = report();
+    QCOMPARE(including.size(), 3);
+    QCOMPARE(including.at(0).toList().size(), 2);
+    QCOMPARE(including.at(1).toInt(), 2);
+    QCOMPARE(including.at(2).toList().size(), 0);
+
+    QVERIFY(!m_vault->setExcludedFromReports(QStringLiteral("no such entry"), true));
 }
 
 void PasswordReportTest::refusesEditsWhileItRuns()

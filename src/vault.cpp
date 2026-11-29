@@ -22,6 +22,28 @@ QString settingsPath()
         + QStringLiteral("/settings.ini");
 }
 
+// An entry of a password report, from its rated or its excluded list; empty
+// when the report has no such entry.
+QVariantMap reportItem(const SvPasswordReport *report, size_t index,
+                       int32_t (*uuidOf)(const SvPasswordReport *, size_t, uint8_t *),
+                       int32_t (*textOf)(const SvPasswordReport *, size_t, uint32_t, SvString *))
+{
+    QByteArray uuid(SV_UUID_LENGTH, Qt::Uninitialized);
+    if (uuidOf(report, index, reinterpret_cast<uint8_t *>(uuid.data())) != SV_OK)
+        return QVariantMap();
+    const auto text = [&](uint32_t column) {
+        SvString string = emptyCoreString();
+        return textOf(report, index, column, &string) == SV_OK ? takeCoreString(string)
+                                                               : QString();
+    };
+    QVariantMap item;
+    item.insert(QStringLiteral("id"), QString::fromLatin1(uuid.toHex()));
+    item.insert(QStringLiteral("title"), text(SV_COLUMN_TITLE));
+    item.insert(QStringLiteral("userName"), text(SV_COLUMN_USER_NAME));
+    item.insert(QStringLiteral("location"), text(SV_COLUMN_GROUP));
+    return item;
+}
+
 Vault::Error errorFor(int status)
 {
     switch (status) {
@@ -582,6 +604,15 @@ Vault::MoveResult Vault::moveEntry(const QString &entryId, const QString &groupI
     });
 }
 
+bool Vault::setExcludedFromReports(const QString &entryId, bool excluded)
+{
+    const QByteArray uuid = itemUuid(entryId);
+    return !uuid.isEmpty() && change([&](SvDatabase *database, int64_t now, bool &changed) {
+        return sv_database_set_excluded_from_reports(database, bytePointer(uuid), excluded, now,
+                                                     &changed);
+    });
+}
+
 bool Vault::renameGroup(const QString &groupId, const QString &name)
 {
     const QByteArray uuid = itemUuid(groupId);
@@ -843,20 +874,10 @@ void Vault::onReportFinished(int attempt, int status, qulonglong handle)
             QVariantList entries;
             const size_t length = sv_password_report_length(report.get());
             for (size_t index = 0; index < length; ++index) {
-                QByteArray uuid(SV_UUID_LENGTH, Qt::Uninitialized);
-                if (sv_password_report_uuid(report.get(), index,
-                                            reinterpret_cast<uint8_t *>(uuid.data())) != SV_OK)
+                QVariantMap entry = reportItem(report.get(), index, sv_password_report_uuid,
+                                               sv_password_report_text);
+                if (entry.isEmpty())
                     continue;
-                const auto text = [&report, index](uint32_t column) {
-                    SvString string = emptyCoreString();
-                    return sv_password_report_text(report.get(), index, column, &string) == SV_OK
-                        ? takeCoreString(string) : QString();
-                };
-                QVariantMap entry;
-                entry.insert(QStringLiteral("id"), QString::fromLatin1(uuid.toHex()));
-                entry.insert(QStringLiteral("title"), text(SV_COLUMN_TITLE));
-                entry.insert(QStringLiteral("userName"), text(SV_COLUMN_USER_NAME));
-                entry.insert(QStringLiteral("location"), text(SV_COLUMN_GROUP));
                 entry.insert(QStringLiteral("bits"), sv_password_report_bits(report.get(), index));
                 entry.insert(QStringLiteral("quality"),
                              static_cast<int>(sv_password_report_quality(report.get(), index)));
@@ -864,8 +885,17 @@ void Vault::onReportFinished(int attempt, int status, qulonglong handle)
                              static_cast<int>(sv_password_report_shared_with(report.get(), index)));
                 entries.append(entry);
             }
+            QVariantList excluded;
+            const size_t excludedLength = sv_password_report_excluded_length(report.get());
+            for (size_t index = 0; index < excludedLength; ++index) {
+                const QVariantMap entry = reportItem(report.get(), index,
+                                                     sv_password_report_excluded_uuid,
+                                                     sv_password_report_excluded_text);
+                if (!entry.isEmpty())
+                    excluded.append(entry);
+            }
             emit passwordReportFinished(
-                entries, static_cast<int>(sv_password_report_checked(report.get())));
+                entries, static_cast<int>(sv_password_report_checked(report.get())), excluded);
         } else if (status != SV_CANCELLED) {
             emit passwordReportFailed();
         }
