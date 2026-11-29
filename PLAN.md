@@ -606,16 +606,20 @@ Decided:
   as 4.1, as KeePassXC does: its `KeePass2Writer::kdbxVersionRequired`
   (2.7.12) asks for 4.1 as soon as one entry is excluded, and
   `keepassxc-cli` 2.8.0 imports the same content as 4.0 without the mark
-  and as 4.1 with it. A program that reads KDBX 4.0 only cannot open the
-  file after that; KeePassXC reads 4.1 since 2.7.0. Tested with
-  `keepassxc-cli` 2.8.0 (`core/tests/kdbx_fixtures.rs`): it exports a
-  mark SailVault wrote and keeps it when it saves the file after a
-  change to another entry. Verified on the device (Jolla Phone,
-  2026-11-29): an entry excluded in the report leaves it, is listed
-  under "Excluded entries" and returns after "Include in report". The
-  version is 0.8.2 by the maintainer's choice, although the rule below
-  gives a new feature a minor version, because it completes the report
-  of 0.8.0 that is still in QA.
+  and as 4.1 with it. It also raises an existing file: after
+  `keepassxc-cli merge` took an excluded entry from another copy into a
+  KDBX 4.0 file, it saved that file as 4.1 with the mark (checked
+  2026-11-29; setting the mark in the KeePassXC window itself was not
+  tried). A program that reads KDBX 4.0 only cannot open the file after
+  that; KeePassXC reads 4.1 since 2.7.0. Tested with `keepassxc-cli`
+  2.8.0 (`core/tests/kdbx_fixtures.rs`): it exports a mark SailVault
+  wrote and keeps it when it saves the file after a change to another
+  entry. Verified on the device (Jolla Phone, 2026-11-29): an entry
+  excluded in the report leaves it, is listed under "Excluded entries"
+  and returns after "Include in report". The version is 0.8.2 by the
+  maintainer's choice, although the rule below gives a new feature a
+  minor version, because it completes the report of 0.8.0 that is still
+  in QA.
 - Wording of the language limit (2026-11-28, in 0.8.1): the report page
   of 0.8.0 said "The rating knows English words only". That was too
   strong. The estimator's lists are English Wikipedia words, names, film
