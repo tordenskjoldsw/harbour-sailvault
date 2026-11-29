@@ -13,7 +13,7 @@ my passwords on my phone, in a format I control, in an app that runs
 sandboxed. SailVault is written for Sailfish OS 5.2 and tested on the Jolla
 Phone (aarch64).
 
-**Status:** version 0.8.1. Reading, editing, importing, merging and sync
+**Status:** version 0.8.2. Reading, editing, importing, merging and sync
 through Nextcloud are done and tested on the device. It is available in
 the Jolla Store (Harbour).
 
@@ -47,8 +47,9 @@ The screenshots show a demo database with made-up data.
   password of a new database, where one that is too easy to guess is
   refused, and the password of an entry while you edit it.
 - Password report: lists the entries with a weak password and the
-  passwords used in more than one entry. Entries that KeePassXC excludes
-  from its reports are left out here too.
+  passwords used in more than one entry. An entry you cannot change,
+  such as a PIN, can be left out; SailVault and KeePassXC use the same
+  mark for it, so each leaves out what the other excluded.
 - Create a new database with Argon2id at one of three strengths, all
   measured on the Jolla Phone (about 1, 2.5 and 5 seconds to unlock).
 - Keep databases and key files in SailVault's private storage, out of

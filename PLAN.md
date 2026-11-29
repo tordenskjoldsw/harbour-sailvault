@@ -9,8 +9,9 @@ page), 0.5.2 (fixes from the security review before the submission),
 from a memory card, after the first store feedback) 0.7.2 (strength
 estimate for a new master password and for entry passwords; 0.7.0 and
 0.7.1 were tagged but not released) and 0.8.0 (password report), all
-tested on the Jolla Phone, and 0.8.1 (one reworded sentence on the
-report page; submitted 2026-11-28, waits for QA). 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
+tested on the Jolla Phone, 0.8.1 (one reworded sentence on the
+report page; submitted 2026-11-28, waits for QA) and 0.8.2 (entries can
+be left out of the report on the phone). 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
 passed QA and is in the Jolla Store (as of 2026-11-25).
 
 ## 1. Goal
@@ -581,24 +582,35 @@ Part B - sync with Nextcloud over WebDAV (section 8):
 
 ## 14. Open decisions
 
-- Excluding entries from the password report in the app (raised
-  2026-11-27, not decided, not before 0.8.1): the report already skips
-  entries that KeePassXC excludes, but the mark can only be set in
-  KeePassXC (entry, Advanced, "Exclude from database reports"; its own
-  example is a four-digit PIN that cannot be changed). Without a way to
-  set it on the phone, the report keeps listing such an entry for users
-  who have no KeePassXC at hand. What it would take: a long press in the
-  report to exclude an entry, a menu item that shows the excluded ones
-  so the choice can be undone, and writing the mark. KeePassXC writes the
-  KDBX 4.1 element `QualityCheck` with the value False, and only into a
-  4.1 file, so a 4.0 file would have to be raised to 4.1. To check
-  first: whether KeePassXC raises a 4.0 file itself when an entry is
-  excluded there, and with `keepassxc-cli` that it reads a mark SailVault
-  wrote and keeps it on save. Not to be mentioned in the app or the
-  store texts until it exists.
+None at the moment.
 
 Decided:
 
+- Excluding entries from the password report in the app (decided
+  2026-11-29, in 0.8.2): a long press on an entry in the report leaves
+  it out, and the report's menu lists the excluded entries so the choice
+  can be undone. Before, the mark could only be set in KeePassXC (entry,
+  Advanced, "Exclude from database reports"; its own example is a
+  four-digit PIN that cannot be changed), so the report kept listing
+  such an entry for users with no KeePassXC at hand. SailVault writes
+  what KeePassXC writes: the KDBX 4.1 element `QualityCheck` with the
+  value False, right after `Times`. It counts as a change of the entry
+  (history item, modification time), so a merge and the sync carry it
+  along. Taking an entry in again removes the element and the older
+  CustomData key `KnownBad`. The first exclusion saves a KDBX 4.0 file
+  as 4.1, as KeePassXC does: its `KeePass2Writer::kdbxVersionRequired`
+  (2.7.12) asks for 4.1 as soon as one entry is excluded, and
+  `keepassxc-cli` 2.8.0 imports the same content as 4.0 without the mark
+  and as 4.1 with it. A program that reads KDBX 4.0 only cannot open the
+  file after that; KeePassXC reads 4.1 since 2.7.0. Tested with
+  `keepassxc-cli` 2.8.0 (`core/tests/kdbx_fixtures.rs`): it exports a
+  mark SailVault wrote and keeps it when it saves the file after a
+  change to another entry. Verified on the device (Jolla Phone,
+  2026-11-29): an entry excluded in the report leaves it, is listed
+  under "Excluded entries" and returns after "Include in report". The
+  version is 0.8.2 by the maintainer's choice, although the rule below
+  gives a new feature a minor version, because it completes the report
+  of 0.8.0 that is still in QA.
 - Wording of the language limit (2026-11-28, in 0.8.1): the report page
   of 0.8.0 said "The rating knows English words only". That was too
   strong. The estimator's lists are English Wikipedia words, names, film

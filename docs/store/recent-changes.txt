@@ -1,4 +1,4 @@
-New: a password report. Open Settings > Password report to see which entries have a weak password and which passwords you use in more than one entry. Tap an entry to change it.
+New: a password report. Open Settings > Password report to see which entries have a weak password and which passwords you use in more than one entry. Tap an entry to change it. Press and hold an entry to leave it out of the report, for example a PIN you cannot change. KeePassXC then leaves it out too.
 
 SailVault now rates passwords: a bar, a word from Poor to Excellent and the estimated bits. It uses the same estimator as KeePassXC (zxcvbn), so both say the same about a password. You see the rating when you create a database and when you add or edit an entry.
 
