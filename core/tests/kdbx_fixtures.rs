@@ -707,6 +707,51 @@ fn edited_and_deleted_entries_survive_a_save_and_keepassxc_reads_them() {
 }
 
 #[test]
+fn an_entry_excluded_from_reports_stays_excluded_through_keepassxc() {
+    let mut database = open(AES_AESKDF, false);
+    assert_eq!(database.header().minor_version, 0);
+    let login = entry(&database.root_group().unwrap(), "Example login")
+        .uuid()
+        .unwrap();
+    assert_eq!(
+        database.set_excluded_from_reports(&login, true, NOW),
+        Ok(true)
+    );
+    let saved = database.save().unwrap();
+    assert_eq!(header(&saved).minor_version, 1);
+
+    let file = TempFile::write("excluded", &saved);
+    let exported = keepassxc_cli(&["export", "-f", "xml"], &file, false, &[]);
+    assert_eq!(
+        exported
+            .matches("<QualityCheck>False</QualityCheck>")
+            .count(),
+        1,
+        "{exported}"
+    );
+
+    // KeePassXC saves the file after a change to another entry and keeps
+    // the mark.
+    keepassxc_cli(
+        &["edit", "-u", "changed-in-keepassxc"],
+        &file,
+        false,
+        &["Banking/Cards/Example card"],
+    );
+    let changed = std::fs::read(&file.0).unwrap();
+    assert_eq!(header(&changed).minor_version, 1);
+    let reopened = Database::open(&changed, key(false)).unwrap();
+    let root = reopened.root_group().unwrap();
+    assert!(entry(&root, "Example login").excluded_from_reports());
+    let card = entry(
+        &subgroup(&subgroup(&root, "Banking"), "Cards"),
+        "Example card",
+    );
+    assert_eq!(value(&card, "UserName"), "changed-in-keepassxc");
+    assert!(!card.excluded_from_reports());
+}
+
+#[test]
 fn a_deleted_group_lands_in_the_recycle_bin_with_its_content() {
     let mut database = open(TWOFISH_AESKDF, false);
     let banking = subgroup(&database.root_group().unwrap(), "Banking")

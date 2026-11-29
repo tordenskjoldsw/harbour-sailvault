@@ -8,6 +8,7 @@ use super::header::OuterHeader;
 use super::inner_header::{Binary, InnerHeader, ProtectedStream, STREAM_KEY_LENGTH};
 use super::kdbx3;
 use super::key::{CompositeKey, KEY_LENGTH};
+use super::layout::excluded_from_reports;
 use super::payload::{self, PayloadKeys};
 use super::xml::{self, Element, Node};
 use crate::random;
@@ -396,6 +397,11 @@ impl<'a> Entry<'a> {
                 pool_index: value.attribute("Ref").and_then(|r| r.parse().ok()),
             })
         })
+    }
+
+    /// Whether KeePassXC leaves the entry out of its reports.
+    pub fn excluded_from_reports(&self) -> bool {
+        excluded_from_reports(self.0)
     }
 
     pub fn element(&self) -> &'a Element {

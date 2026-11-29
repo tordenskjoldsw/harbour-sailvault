@@ -172,6 +172,37 @@ pub unsafe extern "C" fn sv_database_delete_item(
     deliver(database.database.delete_item(&uuid, now), permanent_out)
 }
 
+/// Leaves an entry out of password reports or takes it in again (see
+/// `Database::set_excluded_from_reports`); `changed_out` receives whether
+/// anything changed.
+///
+/// # Safety
+///
+/// `database` must be a live handle not in use by another thread;
+/// `entry_uuid` valid for 16 bytes; `changed_out` valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn sv_database_set_excluded_from_reports(
+    database: *mut SvDatabase,
+    entry_uuid: *const u8,
+    excluded: bool,
+    now: i64,
+    changed_out: *mut bool,
+) -> i32 {
+    let (Some(database), Some(uuid), Some(changed_out)) = (
+        database.as_mut(),
+        read_uuid(entry_uuid),
+        changed_out.as_mut(),
+    ) else {
+        return SV_INVALID_ARGUMENT;
+    };
+    deliver(
+        database
+            .database
+            .set_excluded_from_reports(&uuid, excluded, now),
+        changed_out,
+    )
+}
+
 /// Renames a group (see `Database::rename_group`); `changed_out` receives
 /// whether the name changed.
 ///

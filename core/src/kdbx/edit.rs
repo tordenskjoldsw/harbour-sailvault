@@ -4,11 +4,11 @@
 use super::database::{decode_uuid, encode_uuid, Database, UUID_LENGTH};
 use super::error::{KdbxError, Result};
 use super::layout::{
-    build_entry, build_group, child_or_append, deleted_object, element, field_value, history_item,
-    insert_entry, is_element, new_uuid, set_child_text, set_entry_previous_parent, set_field,
-    set_group_previous_parent, set_time, validate_keys, NewEntry, NewField,
-    DEFAULT_HISTORY_MAX_ITEMS, DEFAULT_HISTORY_MAX_SIZE, GROUP_ICON, NO_UUID, RECYCLE_BIN_ICON,
-    STANDARD_KEYS,
+    build_entry, build_group, child_or_append, deleted_object, element, excluded_from_reports,
+    field_value, history_item, insert_entry, is_element, new_uuid, set_child_text,
+    set_entry_previous_parent, set_excluded_from_reports, set_field, set_group_previous_parent,
+    set_time, validate_keys, NewEntry, NewField, DEFAULT_HISTORY_MAX_ITEMS,
+    DEFAULT_HISTORY_MAX_SIZE, GROUP_ICON, NO_UUID, RECYCLE_BIN_ICON, STANDARD_KEYS,
 };
 use super::time::kdbx_time;
 use super::tree::{
@@ -21,6 +21,8 @@ use super::xml::{self, Element, Node};
 // The reader accepts 128 levels of XML. A group's entries, their history
 // and fields need up to 8 more, and unknown elements may add some.
 const MAX_GROUP_PATH_LENGTH: usize = 100;
+
+const QUALITY_CHECK_MINOR_VERSION: u16 = 1;
 
 /// `None` means unlimited (-1 in the file).
 pub(super) struct HistoryLimits {
@@ -123,11 +125,7 @@ impl Database {
         validate_keys(&fields.iter().map(|(key, _)| *key).collect::<Vec<_>>())?;
         let protected_keys = self.protected_standard_keys();
         let limits = self.history_limits();
-        let attachment_sizes: Vec<usize> = self
-            .binaries()
-            .iter()
-            .map(|binary| binary.data.len())
-            .collect();
+        let attachment_sizes = self.attachment_sizes();
         let path = entry_path(self.document(), uuid).ok_or(KdbxError::UnknownEntry)?;
         let entry = descend_mut(self.document_mut(), &path).ok_or(KdbxError::UnknownEntry)?;
 
@@ -141,15 +139,45 @@ impl Database {
         for (key, value) in fields {
             set_field(entry, key, value, protected_keys.contains(key));
         }
-        let time = kdbx_time(now);
-        set_time(entry, "LastModificationTime", &time);
-        set_time(entry, "LastAccessTime", &time);
-        child_or_append(entry, "History")
-            .children
-            .push(Node::Element(previous));
-        truncate_history(entry, &limits, &attachment_sizes);
+        record_update(entry, previous, now, &limits, &attachment_sizes);
         self.drop_unused_binaries();
         Ok(true)
+    }
+
+    /// Leaves the entry with `uuid` out of password reports, or takes it
+    /// in again, as "Exclude from database reports" in KeePassXC does. It
+    /// counts as a change of the entry, so a merge carries it along. The
+    /// mark is a KDBX 4.1 element: a 4.0 file is saved as 4.1 from then on,
+    /// as KeePassXC saves it. Returns whether anything changed.
+    pub fn set_excluded_from_reports(
+        &mut self,
+        uuid: &[u8; UUID_LENGTH],
+        excluded: bool,
+        now: i64,
+    ) -> Result<bool> {
+        let limits = self.history_limits();
+        let attachment_sizes = self.attachment_sizes();
+        let path = entry_path(self.document(), uuid).ok_or(KdbxError::UnknownEntry)?;
+        let entry = descend_mut(self.document_mut(), &path).ok_or(KdbxError::UnknownEntry)?;
+
+        if excluded_from_reports(entry) == excluded {
+            return Ok(false);
+        }
+        let previous = history_item(entry);
+        set_excluded_from_reports(entry, excluded);
+        record_update(entry, previous, now, &limits, &attachment_sizes);
+        self.drop_unused_binaries();
+        if excluded {
+            self.raise_minor_version(QUALITY_CHECK_MINOR_VERSION);
+        }
+        Ok(true)
+    }
+
+    fn attachment_sizes(&self) -> Vec<usize> {
+        self.binaries()
+            .iter()
+            .map(|binary| binary.data.len())
+            .collect()
     }
 
     /// Moves the entry with `uuid` to the recycle bin. An entry that is
@@ -494,6 +522,25 @@ impl Database {
 
 /// Records a removed group as KeePassXC does: its entries, then each
 /// subgroup the same way, then the group itself.
+/// What KeePassXC's `Entry::endUpdate` does with a changed entry: new
+/// modification and access times, the previous state as a history item,
+/// and a history trimmed to the database's limits.
+fn record_update(
+    entry: &mut Element,
+    previous: Element,
+    now: i64,
+    limits: &HistoryLimits,
+    attachment_sizes: &[usize],
+) {
+    let time = kdbx_time(now);
+    set_time(entry, "LastModificationTime", &time);
+    set_time(entry, "LastAccessTime", &time);
+    child_or_append(entry, "History")
+        .children
+        .push(Node::Element(previous));
+    truncate_history(entry, limits, attachment_sizes);
+}
+
 fn record_deleted(group: &Element, time: &str, deleted: &mut Element) {
     for entry in group.children_named("Entry") {
         if let Some(uuid) = entry.child("UUID").and_then(decode_uuid) {
@@ -741,6 +788,131 @@ mod tests {
                 .text(),
             "old"
         );
+    }
+
+    fn child_names(entry: crate::kdbx::Entry<'_>) -> Vec<&str> {
+        entry
+            .element()
+            .elements()
+            .map(|child| child.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn excluding_from_reports_marks_the_entry_as_keepassxc_does() {
+        let mut database = build("", &entry_xml("1234", ""));
+        assert_eq!(
+            database.set_excluded_from_reports(&ENTRY, false, NOW),
+            Ok(false)
+        );
+        assert_eq!(
+            database.set_excluded_from_reports(&[0x77; 16], true, NOW),
+            Err(KdbxError::UnknownEntry)
+        );
+
+        assert_eq!(
+            database.set_excluded_from_reports(&ENTRY, true, NOW),
+            Ok(true)
+        );
+        let excluded = entry(&database);
+        assert!(excluded.excluded_from_reports());
+        assert_eq!(
+            child_names(excluded),
+            [
+                "UUID",
+                "Times",
+                "QualityCheck",
+                "String",
+                "String",
+                "AutoType",
+                "History"
+            ]
+        );
+        assert_eq!(
+            *excluded.element().child("QualityCheck").unwrap().text(),
+            "False"
+        );
+        let times = excluded.element().child("Times").unwrap();
+        assert_eq!(
+            *times.child("LastModificationTime").unwrap().text(),
+            kdbx_time(NOW)
+        );
+        let history: Vec<_> = excluded.history().collect();
+        assert_eq!(history.len(), 1);
+        assert!(!history[0].excluded_from_reports());
+
+        assert_eq!(
+            database.set_excluded_from_reports(&ENTRY, true, NOW + 1),
+            Ok(false)
+        );
+        assert_eq!(entry(&database).history().count(), 1);
+
+        assert_eq!(
+            database.set_excluded_from_reports(&ENTRY, false, NOW + 2),
+            Ok(true)
+        );
+        let included = entry(&database);
+        assert!(!included.excluded_from_reports());
+        assert_eq!(
+            child_names(included),
+            ["UUID", "Times", "String", "String", "AutoType", "History"]
+        );
+        assert_eq!(included.history().count(), 2);
+        assert!(included.history().nth(1).unwrap().excluded_from_reports());
+    }
+
+    #[test]
+    fn including_again_drops_the_older_mark_and_keeps_other_custom_data() {
+        let known_bad = "<Item><Key>KnownBad</Key><Value>true</Value></Item>";
+        let other = "<Item><Key>Other</Key><Value>kept</Value></Item>";
+        for (custom_data, kept) in [
+            (format!("<CustomData>{known_bad}</CustomData>"), false),
+            (format!("<CustomData>{known_bad}{other}</CustomData>"), true),
+        ] {
+            let entry_xml = format!(
+                "<Entry><UUID>{}</UUID><Times/><QualityCheck>False</QualityCheck>\
+                 {custom_data}</Entry>",
+                encode_uuid(&ENTRY)
+            );
+            let mut database = build("", &entry_xml);
+            assert!(entry(&database).excluded_from_reports());
+
+            assert_eq!(
+                database.set_excluded_from_reports(&ENTRY, false, NOW),
+                Ok(true)
+            );
+            let included = entry(&database);
+            assert!(!included.excluded_from_reports());
+            let custom_data = included.element().child("CustomData");
+            assert_eq!(custom_data.is_some(), kept);
+            if let Some(custom_data) = custom_data {
+                let keys: Vec<_> = custom_data
+                    .elements()
+                    .map(|item| item.child("Key").unwrap().text())
+                    .collect();
+                assert_eq!(keys.len(), 1);
+                assert_eq!(*keys[0], "Other");
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_exclusion_saves_a_4_0_file_as_4_1() {
+        let key = crate::kdbx::CompositeKey::new(Some(b"test"), None).unwrap();
+        let mut database =
+            Database::create(key, "Test", crate::kdbx::KdfLevel::Standard, NOW).unwrap();
+        let root = database.root_group().unwrap().uuid().unwrap();
+        let pin = database
+            .add_entry(&root, &[("Title", "PIN"), ("Password", "1234")], NOW)
+            .unwrap();
+        assert_eq!(database.header().minor_version, 0);
+
+        database.set_excluded_from_reports(&pin, true, NOW).unwrap();
+        assert_eq!(database.header().minor_version, 1);
+        database
+            .set_excluded_from_reports(&pin, false, NOW)
+            .unwrap();
+        assert_eq!(database.header().minor_version, 1);
     }
 
     #[test]

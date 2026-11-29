@@ -23,6 +23,18 @@ struct ReportEntry {
 pub struct SvPasswordReport {
     checked: usize,
     entries: Vec<ReportEntry>,
+    excluded: Vec<ListItem>,
+}
+
+fn item_text(item: &ListItem, column: u32, out: &mut SvString) -> i32 {
+    let text = match column {
+        SV_COLUMN_TITLE => &item.title,
+        SV_COLUMN_USER_NAME => &item.user_name,
+        SV_COLUMN_GROUP => &item.group,
+        _ => return SV_INVALID_ARGUMENT,
+    };
+    *out = SvString::new(text);
+    SV_OK
 }
 
 fn quality_code(quality: Quality) -> u32 {
@@ -69,8 +81,9 @@ pub extern "C" fn sv_password_excellent_bits() -> f64 {
 }
 
 /// Rates the password of every current entry outside the recycle bin, except
-/// empty ones and entries KeePassXC excludes from its reports, and lists
-/// those rated Poor or Weak or sharing their password with other entries.
+/// empty ones and entries excluded from reports, and lists those rated Poor
+/// or Weak or sharing their password with other entries. The excluded
+/// entries are listed apart.
 /// Each password is lent to `estimator` as in `sv_password_entropy` and
 /// compared inside; none is in the result. `cancelled`, which may be null,
 /// is asked with `context` before each estimate; `SV_CANCELLED` when it
@@ -120,9 +133,21 @@ pub unsafe extern "C" fn sv_database_password_report(
             shared_with: item.shared_with,
         })
         .collect();
+    let excluded = report
+        .excluded
+        .into_iter()
+        .map(|item| ListItem {
+            uuid: item.uuid,
+            is_group: false,
+            title: item.title,
+            user_name: item.user_name,
+            group: item.group,
+        })
+        .collect();
     *out = Box::into_raw(Box::new(SvPasswordReport {
         checked: report.checked,
         entries,
+        excluded,
     }));
     SV_OK
 }
@@ -186,17 +211,10 @@ pub unsafe extern "C" fn sv_password_report_text(
         return SV_INVALID_ARGUMENT;
     };
     *out = SvString::EMPTY;
-    let Some(entry) = report.entries.get(index) else {
-        return SV_NOT_FOUND;
-    };
-    let text = match column {
-        SV_COLUMN_TITLE => &entry.item.title,
-        SV_COLUMN_USER_NAME => &entry.item.user_name,
-        SV_COLUMN_GROUP => &entry.item.group,
-        _ => return SV_INVALID_ARGUMENT,
-    };
-    *out = SvString::new(text);
-    SV_OK
+    match report.entries.get(index) {
+        Some(entry) => item_text(&entry.item, column, out),
+        None => SV_NOT_FOUND,
+    }
 }
 
 /// The entropy of entry `index` in bits, negative for no such entry.
@@ -245,6 +263,63 @@ pub unsafe extern "C" fn sv_password_report_shared_with(
         .as_ref()
         .and_then(|report| report.entries.get(index))
         .map_or(0, |entry| entry.shared_with)
+}
+
+/// Entries outside the recycle bin that are excluded from reports, in the
+/// order of the groups.
+///
+/// # Safety
+///
+/// `report` must be null or a report that has not been freed.
+#[no_mangle]
+pub unsafe extern "C" fn sv_password_report_excluded_length(
+    report: *const SvPasswordReport,
+) -> usize {
+    report.as_ref().map_or(0, |report| report.excluded.len())
+}
+
+/// Copies the 16-byte UUID of excluded entry `index` into `uuid_out`.
+///
+/// # Safety
+///
+/// `report` must be a live report and `uuid_out` valid for writes of 16
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sv_password_report_excluded_uuid(
+    report: *const SvPasswordReport,
+    index: usize,
+    uuid_out: *mut u8,
+) -> i32 {
+    let Some(report) = report.as_ref() else {
+        return SV_INVALID_ARGUMENT;
+    };
+    match report.excluded.get(index) {
+        Some(item) => read_uuid_out(uuid_out, &item.uuid),
+        None => SV_NOT_FOUND,
+    }
+}
+
+/// `SV_COLUMN_*` of excluded entry `index`: title, user name, group name.
+///
+/// # Safety
+///
+/// `report` must be a live report and `out` valid for one write. Release
+/// the string with `sv_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn sv_password_report_excluded_text(
+    report: *const SvPasswordReport,
+    index: usize,
+    column: u32,
+    out: *mut SvString,
+) -> i32 {
+    let (Some(report), Some(out)) = (report.as_ref(), out.as_mut()) else {
+        return SV_INVALID_ARGUMENT;
+    };
+    *out = SvString::EMPTY;
+    match report.excluded.get(index) {
+        Some(item) => item_text(item, column, out),
+        None => SV_NOT_FOUND,
+    }
 }
 
 /// # Safety

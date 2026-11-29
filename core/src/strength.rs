@@ -23,12 +23,6 @@ const WEAK_BITS: f64 = 40.0;
 const GOOD_BITS: f64 = 75.0;
 pub const EXCELLENT_BITS: f64 = 100.0;
 
-/// KeePassXC marks an entry it leaves out of its reports with the KDBX 4.1
-/// element `QualityCheck` set to false; older versions used this entry
-/// CustomData key with the value true.
-const QUALITY_CHECK: &str = "QualityCheck";
-const LEGACY_EXCLUSION_KEY: &str = "KnownBad";
-
 /// Rates zero-terminated UTF-8 text and returns its entropy in bits.
 pub type Estimator<'a> = dyn FnMut(&CStr) -> f64 + 'a;
 
@@ -102,11 +96,22 @@ pub struct ReportItem {
     pub shared_with: usize,
 }
 
+/// An entry that is left out of the report.
+pub struct ExcludedItem {
+    pub uuid: [u8; UUID_LENGTH],
+    pub title: Zeroizing<String>,
+    pub user_name: Zeroizing<String>,
+    pub group: Zeroizing<String>,
+}
+
 pub struct PasswordReport {
     /// Entries whose password was rated.
     pub checked: usize,
     /// The weakest first; entries listed only for a shared password last.
     pub items: Vec<ReportItem>,
+    /// Entries outside the recycle bin that are excluded from reports, in
+    /// the order of the groups.
+    pub excluded: Vec<ExcludedItem>,
 }
 
 struct Rated<'a> {
@@ -119,7 +124,8 @@ struct Rated<'a> {
 
 impl PasswordReport {
     /// Rates the password of every current entry outside the recycle bin
-    /// that has one and that KeePassXC does not exclude from its reports.
+    /// that has one and that is not excluded from reports, and lists the
+    /// excluded ones.
     /// `cancelled` is asked before each estimate; `None` when it said yes.
     /// Passwords are compared for reuse here, and nothing of them is in the
     /// result.
@@ -132,8 +138,17 @@ impl PasswordReport {
         collect(database.root_group()?, database.recycle_bin(), &mut entries);
 
         let mut rated = Vec::new();
+        let mut excluded = Vec::new();
         for (entry, group) in entries {
-            if is_excluded(entry) {
+            if entry.excluded_from_reports() {
+                if let Some(uuid) = entry.uuid() {
+                    excluded.push(ExcludedItem {
+                        uuid,
+                        title: field_text(entry, "Title"),
+                        user_name: field_text(entry, "UserName"),
+                        group: group.name(),
+                    });
+                }
                 continue;
             }
             let password = field_text(entry, "Password");
@@ -176,7 +191,11 @@ impl PasswordReport {
                 .cmp(&listed_for_sharing(b))
                 .then(a.bits.total_cmp(&b.bits))
         });
-        Ok(Some(Self { checked, items }))
+        Ok(Some(Self {
+            checked,
+            items,
+            excluded,
+        }))
     }
 }
 
@@ -199,23 +218,6 @@ fn field_text(entry: Entry<'_>, key: &str) -> Zeroizing<String> {
         .field(key)
         .map(|field| field.value())
         .unwrap_or_default()
-}
-
-fn is_excluded(entry: Entry<'_>) -> bool {
-    let element = entry.element();
-    let quality_check_off = element
-        .child(QUALITY_CHECK)
-        .is_some_and(|check| check.text().trim().eq_ignore_ascii_case("false"));
-    let marked_known_bad = element.child("CustomData").is_some_and(|data| {
-        data.children_named("Item").any(|item| {
-            item.child("Key")
-                .is_some_and(|key| *key.text() == LEGACY_EXCLUSION_KEY)
-                && item
-                    .child("Value")
-                    .is_some_and(|value| value.text().trim().eq_ignore_ascii_case("true"))
-        })
-    });
-    quality_check_off || marked_known_bad
 }
 
 /// Sets `shared_with` by sorting positions, so no password is copied.
@@ -300,6 +302,14 @@ mod tests {
     fn titles(report: &PasswordReport) -> Vec<&str> {
         report
             .items
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect()
+    }
+
+    fn excluded_titles(report: &PasswordReport) -> Vec<&str> {
+        report
+            .excluded
             .iter()
             .map(|item| item.title.as_str())
             .collect()
@@ -468,6 +478,36 @@ mod tests {
         // The excluded entries have the same password and are not counted
         // as sharing it either.
         assert!(report.items.iter().all(|item| item.shared_with == 0));
+        assert_eq!(excluded_titles(&report), ["Quality check off", "Known bad"]);
+    }
+
+    #[test]
+    fn an_entry_excluded_here_leaves_the_report_and_returns_when_included() {
+        let mut database = database();
+        let pin = add(&mut database, "Card PIN", "1234");
+        add(&mut database, "Other", "pin2");
+        let deleted = add(&mut database, "Deleted", "pin3");
+
+        assert!(database
+            .set_excluded_from_reports(&pin, true, NOW + 1)
+            .unwrap());
+        database
+            .set_excluded_from_reports(&deleted, true, NOW + 1)
+            .unwrap();
+        database.delete_entry(&deleted, NOW + 2).unwrap();
+        let excluding = report(&database);
+        assert_eq!(excluding.checked, 1);
+        assert_eq!(titles(&excluding), ["Other"]);
+        // An excluded entry in the recycle bin is not offered either.
+        assert_eq!(excluded_titles(&excluding), ["Card PIN"]);
+        assert_eq!(excluding.excluded[0].uuid, pin);
+
+        assert!(database
+            .set_excluded_from_reports(&pin, false, NOW + 3)
+            .unwrap());
+        let including = report(&database);
+        assert_eq!(including.checked, 2);
+        assert!(including.excluded.is_empty());
     }
 
     #[test]

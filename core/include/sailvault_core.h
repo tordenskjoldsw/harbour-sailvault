@@ -229,6 +229,15 @@ int32_t sv_database_delete_item(SvDatabase *database, const uint8_t *uuid, int64
 int32_t sv_database_delete_is_permanent(const SvDatabase *database, const uint8_t *uuid,
                                         bool *out);
 
+/* Leaves an entry out of password reports or takes it in again, as "Exclude
+ * from database reports" in KeePassXC: the KDBX 4.1 element QualityCheck set
+ * to false. It counts as a change of the entry (history item, modification
+ * time), and a KDBX 4.0 file is saved as 4.1 from the first exclusion on, as
+ * KeePassXC saves it. Taking an entry in again also removes the older mark,
+ * the entry CustomData key KnownBad. */
+int32_t sv_database_set_excluded_from_reports(SvDatabase *database, const uint8_t *entry_uuid,
+                                              bool excluded, int64_t now, bool *changed_out);
+
 /* Groups: a rename updates the modification time; a move takes the content
  * along and is refused for the root group and into the group itself. */
 int32_t sv_database_rename_group(SvDatabase *database, const uint8_t *group_uuid,
@@ -299,6 +308,13 @@ double sv_password_report_bits(const SvPasswordReport *report, size_t index);
 uint32_t sv_password_report_quality(const SvPasswordReport *report, size_t index);
 /* How many other rated entries have the same password. */
 size_t sv_password_report_shared_with(const SvPasswordReport *report, size_t index);
+/* The entries outside the recycle bin that are excluded from reports, in the
+ * order of the groups; text takes SV_COLUMN_*. */
+size_t sv_password_report_excluded_length(const SvPasswordReport *report);
+int32_t sv_password_report_excluded_uuid(const SvPasswordReport *report, size_t index,
+                                         uint8_t *uuid_out);
+int32_t sv_password_report_excluded_text(const SvPasswordReport *report, size_t index,
+                                         uint32_t column, SvString *out);
 void sv_password_report_free(SvPasswordReport *report);
 
 /* Bitwarden/Vaultwarden JSON exports. The kind comes from the top level only.

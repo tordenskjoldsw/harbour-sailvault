@@ -856,6 +856,110 @@ fn functions(source: &str, preceding: &[&str]) -> BTreeSet<String> {
 }
 
 #[test]
+fn an_excluded_entry_moves_to_the_reports_excluded_list() {
+    unsafe fn report_of(database: *mut SvDatabase) -> *mut SvPasswordReport {
+        let mut report = std::ptr::null_mut();
+        assert_eq!(
+            sv_database_password_report(
+                database,
+                Some(one_bit_per_byte),
+                None,
+                std::ptr::null_mut(),
+                &mut report
+            ),
+            SV_OK
+        );
+        report
+    }
+
+    unsafe {
+        let (status, database) = open(PASSWORD);
+        assert_eq!(status, SV_OK);
+        let report = report_of(database);
+        assert_eq!(sv_password_report_excluded_length(report), 0);
+        let mut weakest = [0u8; UUID_LENGTH];
+        assert_eq!(
+            sv_password_report_uuid(report, 0, weakest.as_mut_ptr()),
+            SV_OK
+        );
+        sv_password_report_free(report);
+
+        let mut changed = false;
+        assert_eq!(
+            sv_database_set_excluded_from_reports(
+                database,
+                weakest.as_ptr(),
+                true,
+                0,
+                &mut changed
+            ),
+            SV_OK
+        );
+        assert!(changed);
+        assert_eq!(
+            sv_database_set_excluded_from_reports(
+                database,
+                weakest.as_ptr(),
+                true,
+                0,
+                &mut changed
+            ),
+            SV_OK
+        );
+        assert!(!changed);
+        assert_eq!(
+            sv_database_set_excluded_from_reports(
+                database,
+                [0x77u8; UUID_LENGTH].as_ptr(),
+                true,
+                0,
+                &mut changed
+            ),
+            SV_NOT_FOUND
+        );
+        assert_eq!(
+            sv_database_set_excluded_from_reports(
+                database,
+                std::ptr::null(),
+                true,
+                0,
+                &mut changed
+            ),
+            SV_INVALID_ARGUMENT
+        );
+
+        let report = report_of(database);
+        assert_eq!(sv_password_report_excluded_length(report), 1);
+        let mut excluded = [0u8; UUID_LENGTH];
+        assert_eq!(
+            sv_password_report_excluded_uuid(report, 0, excluded.as_mut_ptr()),
+            SV_OK
+        );
+        assert_eq!(excluded, weakest);
+        let mut title = SvString::EMPTY;
+        assert_eq!(
+            sv_password_report_excluded_text(report, 0, SV_COLUMN_TITLE, &mut title),
+            SV_OK
+        );
+        assert!(!take(title).is_empty());
+        assert_eq!(
+            sv_password_report_excluded_uuid(report, 1, excluded.as_mut_ptr()),
+            SV_NOT_FOUND
+        );
+        for index in 0..sv_password_report_length(report) {
+            let mut listed = [0u8; UUID_LENGTH];
+            assert_eq!(
+                sv_password_report_uuid(report, index, listed.as_mut_ptr()),
+                SV_OK
+            );
+            assert_ne!(listed, weakest);
+        }
+        sv_password_report_free(report);
+        sv_database_free(database);
+    }
+}
+
+#[test]
 fn header_and_rust_declare_the_same_constants_and_functions() {
     let header = include_str!("../../include/sailvault_core.h");
     let rust = [

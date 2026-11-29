@@ -309,6 +309,63 @@ pub(super) fn set_time(item: &mut Element, name: &str, time: &str) {
     set_child_text(child_or_append(item, "Times"), name, time);
 }
 
+/// KeePassXC marks an entry it leaves out of its reports with the KDBX 4.1
+/// element `QualityCheck` set to false; older versions used this entry
+/// CustomData key with the value true.
+const QUALITY_CHECK: &str = "QualityCheck";
+const LEGACY_EXCLUSION_KEY: &str = "KnownBad";
+
+pub(super) fn excluded_from_reports(entry: &Element) -> bool {
+    let quality_check_off = entry
+        .child(QUALITY_CHECK)
+        .is_some_and(|check| check.text().trim().eq_ignore_ascii_case("false"));
+    let marked_known_bad = entry
+        .child("CustomData")
+        .is_some_and(|data| data.elements().any(is_legacy_exclusion));
+    quality_check_off || marked_known_bad
+}
+
+fn is_legacy_exclusion(item: &Element) -> bool {
+    item.name == "Item"
+        && item
+            .child("Key")
+            .is_some_and(|key| *key.text() == LEGACY_EXCLUSION_KEY)
+        && item
+            .child("Value")
+            .is_some_and(|value| value.text().trim().eq_ignore_ascii_case("true"))
+}
+
+/// KeePassXC writes `QualityCheck` right after `Times` and only for an
+/// excluded entry. Including an entry again also drops the older mark,
+/// and an entry CustomData that is empty then.
+pub(super) fn set_excluded_from_reports(entry: &mut Element, excluded: bool) {
+    entry
+        .children
+        .retain(|child| !is_element(child, QUALITY_CHECK));
+    if excluded {
+        let position = entry
+            .children
+            .iter()
+            .rposition(|child| is_element(child, "Times"))
+            .map_or(entry.children.len(), |index| index + 1);
+        entry
+            .children
+            .insert(position, Node::Element(text(QUALITY_CHECK, "False")));
+        return;
+    }
+    let Some(custom_data) = entry.child_mut("CustomData") else {
+        return;
+    };
+    custom_data
+        .children
+        .retain(|child| !matches!(child, Node::Element(item) if is_legacy_exclusion(item)));
+    if custom_data.elements().next().is_none() {
+        entry
+            .children
+            .retain(|child| !is_element(child, "CustomData"));
+    }
+}
+
 /// KeePassXC writes an entry's `PreviousParentGroup` right after `Times`
 /// and `QualityCheck`.
 pub(super) fn set_entry_previous_parent(entry: &mut Element, group: &[u8; UUID_LENGTH]) {
