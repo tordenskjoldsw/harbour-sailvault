@@ -11,7 +11,8 @@ estimate for a new master password and for entry passwords; 0.7.0 and
 0.7.1 were tagged but not released) and 0.8.0 (password report), all
 tested on the Jolla Phone, 0.8.1 (one reworded sentence on the
 report page; submitted 2026-11-28, waits for QA) and 0.8.2 (entries can
-be left out of the report on the phone). 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
+be left out of the report on the phone; submitted 2026-11-29, replacing
+0.8.1 in QA). 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
 passed QA and is in the Jolla Store (as of 2026-11-25).
 
 ## 1. Goal
@@ -544,6 +545,10 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   sentence on the report page). It replaces 0.8.0, which was still in
   QA, so the report page and the store text say the same about the
   language limit. The description was rewritten in the first person.
+- Update submitted 2026-11-29: 0.8.2 for aarch64 and armv7hl (both clean
+  in `sfdk check`; aarch64 tested on the Jolla Phone, armv7hl not tested
+  on a device). It replaces 0.8.1, which was still in QA, and adds the
+  exclusion of entries from the password report.
 
 ### Phase 7 - Differentiation
 
