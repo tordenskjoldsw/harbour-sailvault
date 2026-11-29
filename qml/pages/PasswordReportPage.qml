@@ -9,6 +9,8 @@ Page {
     id: page
 
     property var entries: []
+    // The entries left out of the report.
+    property var excluded: []
     // How many passwords the last report rated; -1 before the first one.
     property int checked: -1
     property bool failed
@@ -22,6 +24,15 @@ Page {
         if (stale && status === PageStatus.Active && unlocked && !vault.saving && !vault.merging
                 && !vault.reporting && vault.startPasswordReport())
             stale = false
+    }
+
+    // The list shows the change at once; the report that follows the save
+    // confirms it and updates the counts of shared passwords.
+    function exclude(entry) {
+        if (!vault.setExcludedFromReports(entry.id, true))
+            return
+        entries = entries.filter(function (other) { return other.id !== entry.id })
+        excluded = excluded.concat([entry])
     }
 
     function qualityText(quality) {
@@ -50,6 +61,7 @@ Page {
         target: vault
         onPasswordReportFinished: {
             page.entries = entries
+            page.excluded = excluded
             page.checked = checked
             page.failed = false
         }
@@ -64,6 +76,7 @@ Page {
         onStateChanged: {
             if (!page.unlocked) {
                 page.entries = []
+                page.excluded = []
                 page.checked = -1
             }
         }
@@ -79,6 +92,13 @@ Page {
             MenuItem {
                 text: qsTr("Lock")
                 onClicked: vault.lock()
+            }
+            MenuItem {
+                //: %1 is the number of entries left out of the password report
+                text: qsTr("Excluded entries (%1)").arg(page.excluded.length)
+                visible: page.excluded.length > 0
+                onClicked: pageStack.push(Qt.resolvedUrl("ExcludedEntriesPage.qml"),
+                                          { "entries": page.excluded })
             }
             MenuItem {
                 text: qsTr("Check again")
@@ -101,7 +121,7 @@ Page {
             Paragraph {
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.secondaryHighlightColor
-                text: qsTr("Passwords rated Poor or Weak, and passwords used in more than one entry. Entries in the recycle bin are left out. The rating is built on English word lists, so a password made of words in another language is often rated too high.")
+                text: qsTr("Passwords rated Poor or Weak, and passwords used in more than one entry. Entries in the recycle bin are left out. The rating is built on English word lists, so a password made of words in another language is often rated too high. Press and hold an entry to leave it out of the report.")
             }
 
             Item {
@@ -116,6 +136,15 @@ Page {
             contentHeight: Theme.itemSizeMedium
             onClicked: pageStack.push(Qt.resolvedUrl("EntryPage.qml"),
                                       { "entryId": modelData.id, "entryTitle": modelData.title })
+            menu: Component {
+                ContextMenu {
+                    MenuItem {
+                        text: qsTr("Exclude from report")
+                        enabled: !vault.saving && !vault.merging && !vault.reporting
+                        onClicked: page.exclude(modelData)
+                    }
+                }
+            }
 
             TwoLineLabel {
                 anchors.fill: parent

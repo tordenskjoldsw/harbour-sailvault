@@ -93,6 +93,7 @@ DISTFILES += \
     qml/pages/GroupDialog.qml \
     qml/pages/ImportPage.qml \
     qml/pages/EntryPage.qml \
+    qml/pages/ExcludedEntriesPage.qml \
     qml/pages/EntryDialog.qml \
     qml/pages/HistoryPage.qml \
     qml/pages/MergePage.qml \
