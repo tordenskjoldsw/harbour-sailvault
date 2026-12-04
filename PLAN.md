@@ -12,7 +12,8 @@ estimate for a new master password and for entry passwords; 0.7.0 and
 tested on the Jolla Phone, 0.8.1 (one reworded sentence on the
 report page; submitted 2026-11-28, waits for QA) and 0.8.2 (entries can
 be left out of the report on the phone; submitted 2026-11-29, replacing
-0.8.1 in QA). 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
+0.8.1 in QA) and 0.8.3 (AES-KDF files open in KeePass 2 again; submitted
+2026-12-04, replacing 0.8.2 in QA). 0.5.3 was submitted to Harbour on 2026-10-04 (Phase 6),
 passed QA and is in the Jolla Store (as of 2026-11-25).
 
 ## 1. Goal
@@ -549,6 +550,19 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   in `sfdk check`; aarch64 tested on the Jolla Phone, armv7hl not tested
   on a device). It replaces 0.8.1, which was still in QA, and adds the
   exclusion of entries from the password report.
+- Update submitted 2026-12-04: 0.8.3 for aarch64 and armv7hl (both clean
+  in `sfdk check`; aarch64 tested on the Jolla Phone, armv7hl not tested
+  on a device). It replaces 0.8.2, which was still in QA. It fixes a bug
+  reported in the forum: a KDBX 4 database that keeps AES-KDF was saved
+  with the KDBX 4 AES-KDF UUID, which KeePass 2 refuses with "Unknown
+  key derivation function". The writer now uses the KDBX 3 UUID, as
+  KeePassXC does; both are still read. Verified on the host: KeePass
+  2.61.1 (under mono) refused a re-saved `kdbx4-aes-aeskdf.kdbx` before
+  the fix and opens it after it. Verified on the device: the same
+  fixture, edited and saved by 0.8.3 on the Jolla Phone, opens in
+  KeePass 2.61.1 and `keepassxc-cli`. The packages are also attached to
+  the first GitHub release (tag 0.8.3). The tests only ran against
+  KeePassXC until then; KeePass 2 is not part of the test suite.
 
 ### Phase 7 - Differentiation
 
