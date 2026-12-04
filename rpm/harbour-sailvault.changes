@@ -1,3 +1,8 @@
+* Fri Dec 04 2026 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.8.3-1
+- KeePass 2 opens databases with AES-KDF again after SailVault has saved
+  them; it refused them with "Unknown key derivation function".
+  Databases with Argon2 were not affected
+
 * Sun Nov 29 2026 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.8.2-1
 - Leave an entry out of the password report with a long press, and take
   it in again from the report's menu; KeePassXC leaves out the same
