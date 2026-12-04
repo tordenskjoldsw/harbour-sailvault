@@ -14,8 +14,8 @@ use super::variant_dictionary::{Value, VariantDictionary};
 use crate::argon2_memory::{self, Argon2Failure};
 use crate::random;
 
-// Named as in KeePassXC (KeePass2.cpp): the KDBX 3 UUID marks AES-KDF in KDBX
-// 3.1 files, the KDBX 4 UUID is the one KeePass 2.x writes in KDBX 4.
+// Named as in KeePassXC (KeePass2.cpp). KeePass 2 only knows the KDBX 3
+// UUID and refuses a file with the KDBX 4 one, so that one is only read.
 const KDF_AES_KDBX3: [u8; 16] = uuid(0xc9d9f39a_628a4460_bf740d08_c18a4fea);
 const KDF_AES_KDBX4: [u8; 16] = uuid(0x7c02bb82_79a74ac0_927d114a_00648238);
 const KDF_ARGON2D: [u8; 16] = uuid(0xef636ddf_8c29444b_91f7a9a4_03e30a0c);
@@ -114,12 +114,13 @@ impl KdfParameters {
         Ok(renewed)
     }
 
-    /// Keys in the order KeePassXC writes them (sorted, `$UUID` first). A
-    /// KDBX 4 file always carries the KDBX 4 AES-KDF UUID.
+    /// Keys in the order KeePassXC writes them (sorted, `$UUID` first).
+    /// AES-KDF always carries the KDBX 3 UUID, as in KeePassXC's
+    /// `AesKdf::writeParameters`.
     pub(crate) fn to_dictionary(&self) -> VariantDictionary {
         let entries = match self {
             Self::AesKdf { rounds, seed } => vec![
-                ("$UUID".to_owned(), Value::ByteArray(KDF_AES_KDBX4.to_vec())),
+                ("$UUID".to_owned(), Value::ByteArray(KDF_AES_KDBX3.to_vec())),
                 ("R".to_owned(), Value::UInt64(*rounds)),
                 ("S".to_owned(), Value::ByteArray(seed.to_vec())),
             ],
@@ -267,6 +268,24 @@ mod tests {
                 0x82, 0x38
             ]
         );
+    }
+
+    #[test]
+    fn aes_kdf_is_written_with_the_uuid_keepass_2_knows() {
+        for id in [KDF_AES_KDBX3, KDF_AES_KDBX4] {
+            let read = VariantDictionary::from_entries(vec![
+                ("$UUID".to_owned(), Value::ByteArray(id.to_vec())),
+                ("R".to_owned(), Value::UInt64(10_000)),
+                ("S".to_owned(), Value::ByteArray(vec![1; 32])),
+            ]);
+            let written = KdfParameters::from_dictionary(&read)
+                .unwrap()
+                .to_dictionary();
+            assert_eq!(
+                written.get("$UUID"),
+                Some(&Value::ByteArray(KDF_AES_KDBX3.to_vec()))
+            );
+        }
     }
 
     fn argon2(iterations: u64, memory_bytes: u64) -> KdfParameters {
