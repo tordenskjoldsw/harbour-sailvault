@@ -562,7 +562,18 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   fixture, edited and saved by 0.8.3 on the Jolla Phone, opens in
   KeePass 2.61.1 and `keepassxc-cli`. The packages are also attached to
   the first GitHub release (tag 0.8.3). The tests only ran against
-  KeePassXC until then; KeePass 2 is not part of the test suite.
+  KeePassXC until then, which reads more than KeePass 2 accepts.
+- Checks after 0.8.3 (2026-12-04): `tools/check-keepass2.sh` saves every
+  fixture with the core, edits one into a KDBX 4.1 file and creates a
+  database, opens them with KeePass 2 (KeePassLib under mono) and
+  compares what it reads with the original; with the old UUID it fails
+  on the four AES-KDF files of KDBX 4. The Twofish fixture is left out,
+  KeePass 2 has no Twofish without a plugin. `tools/run-checks.sh` runs
+  all host checks in one go, and a GitHub workflow
+  (`.github/workflows/checks.yml`) runs it with `--full` on every push
+  and pull request, with KeePass 2.47 and KeePassXC 2.8.0 on Ubuntu
+  24.04; the host has KeePass 2.61.1. The RPM build, the Harbour
+  validator and the device checks stay local.
 
 ### Phase 7 - Differentiation
 
