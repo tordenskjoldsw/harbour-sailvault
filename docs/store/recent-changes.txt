@@ -1,3 +1,5 @@
+Fixed: KeePass 2 could not open a database with AES-KDF after SailVault had saved it ("Unknown key derivation function"). Now it can. A file saved by an older version opens in KeePass 2 again once this version has saved it. Databases with Argon2 were not affected, and no data was lost.
+
 New: a password report. Open Settings > Password report to see which entries have a weak password and which passwords you use in more than one entry. Tap an entry to change it. Press and hold an entry to leave it out of the report, for example a PIN you cannot change. KeePassXC then leaves it out too.
 
 SailVault now rates passwords: a bar, a word from Poor to Excellent and the estimated bits. It uses the same estimator as KeePassXC (zxcvbn), so both say the same about a password. You see the rating when you create a database and when you add or edit an entry.
