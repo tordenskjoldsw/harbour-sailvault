@@ -85,7 +85,8 @@ Lessons from the Bitwarden clients (desk research 2026-10-03), still valid:
 - Background or scheduled sync (Harbour allows no background services)
 - Bitwarden/Vaultwarden server sync (import only)
 - KDBX 3.x writing; KeePass 1.x (KDB) files
-- YubiKey challenge-response unlock (no practical path on the phone)
+- YubiKey challenge-response unlock, unless the NFC test planned for
+  January 2027 shows a practical path (section 14)
 - Passkey provider; Android AppSupport integration
 - TOTP code generation: password and second factor in one app turn 2FA into
   a single factor for anyone who gets the database and the master password.
@@ -612,10 +613,37 @@ Part B - sync with Nextcloud over WebDAV (section 8):
 
 ## 14. Open decisions
 
-None at the moment.
+- TOTP codes (raised 2026-12-29): stay a non-goal (section 4), or show the
+  codes of entries with TOTP settings and let new ones be set up. The
+  forum is asked first, without a preference.
+  For: the second factor is weakened by storing the secret next to the
+  password, not by computing the code, and SailVault already keeps, shows
+  and imports these secrets; app users could choose between one app and a
+  separate SailToken.
+  Against: setting up codes here invites putting both factors into one
+  file, and whoever gets the database and the master password has both.
+  If yes: codes computed in the core (SailToken's `core/src/otp/`), no
+  HOTP (its counter clashes with the sync), and a separate decision on
+  scanning QR codes, which needs the `Camera` permission.
+- Hardware key over NFC (raised 2026-12-29): whether SailVault supports
+  KeePassXC's challenge-response (HMAC-SHA1) with a YubiKey. Decided after
+  a test on the Jolla Phone, planned for January 2027.
+  Checked 2026-12-29: the Harbour validator allows the Sailjail permission
+  `NFC`, which opens the D-Bus API of the system's NFC daemon. Unverified:
+  that a sandboxed app can exchange the needed commands with a YubiKey.
+  Known cost: KeePassXC draws a new KDF seed on every KDBX 4 save and
+  challenges the key with it (`Kdbx4Writer.cpp`, `CompositeKey.cpp`), so
+  every save needs the key at the phone, and SailVault saves after each
+  change.
 
 Decided:
 
+- Hardware key without a password (2026-12-29, applies if hardware keys
+  are supported): SailVault opens a database that KeePassXC protected with
+  a hardware key only, for compatibility. When setting up a database it
+  offers only the password, or the password and the key: with the key
+  alone, whoever takes the phone and the key can open the database.
+  KeePassXC allows it too, but strongly discourages it.
 - Excluding entries from the password report in the app (decided
   2026-11-29, in 0.8.2): a long press on an entry in the report leaves
   it out, and the report's menu lists the excluded entries so the choice
