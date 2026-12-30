@@ -674,8 +674,9 @@ Decided:
   own KDF: parsing and saving leave copies of the text in memory, which
   must neither reveal the key nor test a guessed master password faster
   than the file does. After an unlock the KDF runs once more for that, in
-  the background; a lock waits for it. Changing the KDF in another program
-  turns the quick unlock off.
+  the background; a lock waits for it. Changing the KDF or the password in
+  another program turns the quick unlock off, and the app then removes the
+  old settings, which could be a faster test than the file.
   Settings from a database with other credentials do not count.
   Cost: whoever opens a copy with the master password can guess the PIN
   from it, so the app advises against using the phone's code. A merge
@@ -691,6 +692,10 @@ Decided:
   releases up to 0.8.4; those calls now wipe their stack. A third round
   found that the seal, then without a KDF, was such a faster test, and that
   an unlock during which the phone slept could outlast the time limit.
+  A fourth round, after the seal, the loading in the background and Argon2
+  on several cores, found nothing above low: settings left behind by a KDF
+  change, their use while a save read the database, and the limit counting
+  from the end of the unlock. All three are fixed.
   Verified on the Jolla Phone (2026-12-30): the memory search, reopening
   with the PIN, a wrong PIN, and a longer limit asking for the master
   password. Remaining risk: `docs/threat-model.md`.
