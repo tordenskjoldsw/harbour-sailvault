@@ -487,23 +487,33 @@ impl Merge<'_> {
         copy
     }
 
+    /// Points the attachments at this database's pool. One whose reference
+    /// has no content in the other copy goes: kept as it is, the number
+    /// would name an unrelated attachment of this database.
     fn remap_attachments(&mut self, element: &mut Element) {
-        if element.name == "Binary" {
-            if let Some((_, reference)) = element
-                .child_mut("Value")
-                .and_then(|value| value.attributes.iter_mut().find(|(key, _)| key == "Ref"))
-            {
-                if let Some(index) = reference.parse().ok().and_then(|i| self.target_binary(i)) {
-                    *reference = index.to_string();
-                }
-            }
-            return;
-        }
-        for child in &mut element.children {
-            if let Node::Element(child) = child {
+        element.children.retain_mut(|child| match child {
+            Node::Element(child) if child.name == "Binary" => self.remap_attachment(child),
+            Node::Element(child) => {
                 self.remap_attachments(child);
+                true
             }
-        }
+            Node::Text(_) => true,
+        });
+    }
+
+    /// False when the attachment refers to content that does not exist.
+    fn remap_attachment(&mut self, attachment: &mut Element) -> bool {
+        let Some((_, reference)) = attachment
+            .child_mut("Value")
+            .and_then(|value| value.attributes.iter_mut().find(|(key, _)| key == "Ref"))
+        else {
+            return true;
+        };
+        let Some(index) = reference.parse().ok().and_then(|i| self.target_binary(i)) else {
+            return false;
+        };
+        *reference = index.to_string();
+        true
     }
 
     fn target_binary(&mut self, source_index: usize) -> Option<usize> {
@@ -940,6 +950,48 @@ mod tests {
         assert_eq!(
             target.attachment(&reference).unwrap().data.as_slice(),
             b"other"
+        );
+    }
+
+    #[test]
+    fn adopted_entries_lose_attachment_references_without_content() {
+        let entry = |id: u8, modified: i64, history: &str, binary: &str| {
+            format!(
+                "<Entry><UUID>{}</UUID>{}{binary}<History>{history}</History></Entry>",
+                uuid(id),
+                times(modified, 0)
+            )
+        };
+        let binary = |name: &str, reference: &str| {
+            format!("<Binary><Key>{name}</Key><Value Ref=\"{reference}\"/></Binary>")
+        };
+        let mut target = database(&entry(5, 0, "", &binary("own", "0")), "");
+        target.binaries_mut().push(Binary {
+            protected: true,
+            data: b"own".to_vec().into(),
+        });
+        // The other copy has no attachment 0, and one that is no number.
+        let old = format!(
+            "<Entry><UUID>{}</UUID>{}{}</Entry>",
+            uuid(6),
+            times(1, 0),
+            binary("old", "0")
+        );
+        let foreign = binary("stolen", "0") + &binary("odd", "x");
+        let source = database(&entry(6, 2, &old, &foreign), "");
+
+        target.merge_from(&source).unwrap();
+
+        let added = target.entry(&[6; UUID_LENGTH]).unwrap();
+        assert_eq!(added.attachments().count(), 0);
+        let versions: Vec<_> = added.history().collect();
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].attachments().count(), 0);
+        let own = target.entry(&[5; UUID_LENGTH]).unwrap();
+        let reference = own.attachments().next().unwrap();
+        assert_eq!(
+            target.attachment(&reference).unwrap().data.as_slice(),
+            b"own"
         );
     }
 }
