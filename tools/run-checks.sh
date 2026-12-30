@@ -6,8 +6,8 @@
 #
 # Needs cargo with rustfmt and clippy, keepassxc-cli, Qt 5 with qmake, mono
 # with mcs and KeePass 2. --full also needs clang, g++ and network access.
-# The core tests run with the Rust version of the Sailfish SDK when rustup
-# has it (rust-version in core/Cargo.toml).
+# The core is tested and built for the phone with the Rust version named in
+# core/Cargo.toml; rustup must have it with both targets (README.md).
 #
 # Usage: tools/run-checks.sh          # the checks for every change
 #        tools/run-checks.sh --full   # also the checks of the vendored
@@ -42,20 +42,14 @@ step() {
 }
 
 manifest=core/Cargo.toml
-sdk_rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' "$manifest")
-if rustup toolchain list 2>/dev/null | grep -q "^$sdk_rust-"; then
-    test_name="core tests (Rust $sdk_rust)"
-    set -- cargo "+$sdk_rust" test --offline --locked --manifest-path "$manifest" \
-        --target-dir "core/target/rust-$sdk_rust"
-else
-    test_name="core tests (Rust $sdk_rust missing)"
-    set -- cargo test --offline --locked --manifest-path "$manifest"
-fi
+core_rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' "$manifest")
 
 step "core format" cargo fmt --manifest-path "$manifest" --check
 step "core clippy" cargo clippy --offline --locked --manifest-path "$manifest" \
     --all-targets -- -D warnings
-step "$test_name" "$@"
+step "core tests (Rust $core_rust)" cargo "+$core_rust" test --offline --locked \
+    --manifest-path "$manifest" --target-dir "core/target/rust-$core_rust"
+step "core builds for the phone" tools/build-core.sh
 step "bridge tests" env QT_QPA_PLATFORM=offscreen tools/run-bridge-tests.sh
 step "no keys in memory after a lock" tools/run-quick-unlock-residue.sh
 step "saved files open in KeePass 2" tools/check-keepass2.sh

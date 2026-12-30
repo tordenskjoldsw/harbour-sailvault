@@ -33,10 +33,11 @@ jobs:
             keepassxc keepass2 mono-mcs qtbase5-dev qt5-qmake clang g++
           keepassxc-cli --version
 
-      - name: Install the Rust version of the Sailfish SDK
+      - name: Install the Rust versions
         run: |
-          sdk_rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' core/Cargo.toml)
-          rustup toolchain install "$sdk_rust" --profile minimal
+          core_rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' core/Cargo.toml)
+          rustup toolchain install "$core_rust" --profile minimal \
+            --target aarch64-unknown-linux-gnu --target armv7-unknown-linux-gnueabihf
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
