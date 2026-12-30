@@ -163,6 +163,14 @@ QString Sync::storedCertificate() const
     return colonHex(m_vault->syncSetting(SV_SYNC_CERTIFICATE));
 }
 
+bool Sync::storedSettingsConfirmed() const
+{
+    return confirmed(configurationDigest(m_vault->syncSetting(SV_SYNC_SERVER),
+                                         m_vault->syncSetting(SV_SYNC_USER),
+                                         m_vault->syncSetting(SV_SYNC_PATH),
+                                         m_vault->syncSetting(SV_SYNC_CERTIFICATE)));
+}
+
 void Sync::confirmConfiguration()
 {
     if (!loadAccount())
@@ -239,9 +247,7 @@ bool Sync::changeStoredSettings(const QByteArray &path, const QByteArray &pin)
 {
     const QByteArray server = m_vault->syncSetting(SV_SYNC_SERVER);
     const QByteArray loginName = m_vault->syncSetting(SV_SYNC_USER);
-    const bool wasConfirmed = confirmed(
-        configurationDigest(server, loginName, m_vault->syncSetting(SV_SYNC_PATH),
-                            m_vault->syncSetting(SV_SYNC_CERTIFICATE)));
+    const bool wasConfirmed = storedSettingsConfirmed();
     QByteArray password = m_vault->syncSetting(SV_SYNC_APP_PASSWORD);
     const bool stored = m_vault->storeSyncSettings(QString::fromUtf8(server),
                                                    QString::fromUtf8(loginName), password,

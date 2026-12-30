@@ -98,6 +98,8 @@ public:
     Q_INVOKABLE QString storedLoginName() const;
     // The pinned certificate as colon-separated hex, or empty.
     Q_INVOKABLE QString storedCertificate() const;
+    // Whether the stored configuration is confirmed on this device.
+    Q_INVOKABLE bool storedSettingsConfirmed() const;
     // Confirms the stored configuration on this device and syncs.
     Q_INVOKABLE void confirmConfiguration();
     // True once per unconfirmed configuration, for the page that asks.

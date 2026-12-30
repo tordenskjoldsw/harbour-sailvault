@@ -43,7 +43,7 @@ void NextcloudClient::clearAccount()
 
 QByteArray NextcloudClient::lastFingerprint() const
 {
-    return QByteArray();
+    return QByteArray(32, 'c');
 }
 
 void NextcloudClient::userId(const UserId &done)
@@ -57,7 +57,9 @@ void NextcloudClient::download(const QString &, const QString &, const QByteArra
 {
     ++fakeNextcloud.requests;
     const auto answer = [ifNoneMatch, done] {
-        if (fakeNextcloud.file.isEmpty())
+        if (fakeNextcloud.untrusted)
+            done(CertificateUntrusted, QByteArray(), QByteArray());
+        else if (fakeNextcloud.file.isEmpty())
             done(NotFound, QByteArray(), QByteArray());
         else if (ifNoneMatch == fakeNextcloud.etag)
             done(NotModified, QByteArray(), QByteArray());

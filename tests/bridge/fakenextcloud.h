@@ -15,6 +15,8 @@ struct FakeNextcloud {
     int version = 0;
     int requests = 0;
     QList<QByteArray> uploads;
+    // While set, downloads fail for want of a trusted certificate.
+    bool untrusted = false;
     // While set, the answer to a download waits in heldDownload.
     bool holdDownloads = false;
     std::function<void()> heldDownload;
