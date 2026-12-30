@@ -1,3 +1,14 @@
+* Wed Dec 30 2026 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.8.4-1
+- Fix data loss when a sync, a merge, a password report or a failed save
+  met: every change is saved before it is announced or uploaded
+- Forget the sync state of a deleted database, so an older copy added
+  under its name is merged instead of replacing the file on the server
+- Ask for a confirmation before syncing to settings that came with a file,
+  also after changing the path
+- Ignore deletions and broken attachment links of a merged file with other
+  credentials
+- Read crafted key files in linear time
+
 * Fri Dec 04 2026 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.8.3-1
 - KeePass 2 opens databases with AES-KDF again after SailVault has saved
   them; it refused them with "Unknown key derivation function".
