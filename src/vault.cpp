@@ -285,7 +285,8 @@ bool Vault::removeDatabase(const QString &name)
     }
     const QString keyFile = Databases::keyFilePath(name);
     const bool keyFileRemoved = !QFile::exists(keyFile) || QFile::remove(keyFile);
-    return removeBackups(path, Databases::backupDirectory()) && keyFileRemoved;
+    const bool syncForgotten = Databases::forgetSync(name);
+    return removeBackups(path, Databases::backupDirectory()) && keyFileRemoved && syncForgotten;
 }
 
 int Vault::clipboardClearSeconds() const

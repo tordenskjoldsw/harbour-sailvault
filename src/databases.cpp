@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSettings>
 #include <QStandardPaths>
 
 #include "corebridge.h"
@@ -86,6 +87,17 @@ QString Databases::syncSettingsGroup(const QString &name)
     return QStringLiteral("sync-") + name;
 }
 
+bool Databases::forgetSync(const QString &name)
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    const QString group = syncSettingsGroup(name);
+    if (!settings.childGroups().contains(group))
+        return true;
+    settings.remove(group);
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
 int Databases::claim(const QString &name)
 {
     if (!isValidName(name))
@@ -97,7 +109,9 @@ int Databases::claim(const QString &name)
     const QString keyFile = keyFilePath(name);
     if (QFileInfo::exists(keyFile) && !QFile::remove(keyFile))
         return StatusFileUnwritable;
-    return SV_OK;
+    // With the ETag of the earlier database, the sync would take an older
+    // copy for the newer one and overwrite the server without merging.
+    return forgetSync(name) ? SV_OK : StatusFileUnwritable;
 }
 
 bool Databases::isValidName(const QString &name)

@@ -37,8 +37,11 @@ public:
     static QString settingsPath();
     // The settings group with the state of the last sync of name.
     static QString syncSettingsGroup(const QString &name);
+    // Drops that state; false when it could not be written.
+    static bool forgetSync(const QString &name);
     // Prepares storing a new database under name: creates the directories
-    // and removes a key file an interrupted add left without its database.
+    // and removes what an earlier database of that name left behind, a key
+    // file or the state of its last sync.
     // Returns StatusFileExists when the name is taken.
     static int claim(const QString &name);
 

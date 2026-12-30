@@ -59,6 +59,8 @@ private slots:
     void uploadsAnEditWhoseSaveFailed_data();
     void uploadsAnEditWhoseSaveFailed();
     void savesAFailedEditAfterAPasswordReport();
+    void mergesAnOlderCopyAddedUnderTheSameName();
+    void forgetsTheSyncOfARemovedDatabase();
     void aDownloadWaitsForAFileMerge_data();
     void aDownloadWaitsForAFileMerge();
     void aDownloadIsMergedAfterAPasswordReport();
@@ -259,6 +261,36 @@ void SyncTest::savesAFailedEditAfterAPasswordReport()
     QTRY_COMPARE_WITH_TIMEOUT(m_sync->state(), Sync::Idle, 20000);
     QVERIFY(!m_vault->dirty());
     QVERIFY(openElsewhere(fakeNextcloud.file).contains(QStringLiteral("Phone")));
+}
+
+void SyncTest::mergesAnOlderCopyAddedUnderTheSameName()
+{
+    const QString copy = m_directory->filePath(QStringLiteral("older.kdbx"));
+    QVERIFY(writeFile(copy, localFile()));
+    add(QStringLiteral("Newer"));
+    waitUntilSynced();
+    m_vault->lock();
+    // Without removeDatabase, as after a removal by a version that kept the
+    // state of the last sync.
+    QVERIFY(QFile::remove(Databases::databasePath(Name)));
+
+    m_vault->setSourcePath(copy);
+    m_vault->addDatabase(Name, Password, Vault::KdfStandard);
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->state(), Vault::Unlocked, TimeoutMs);
+    // The configuration came with the file and needs a confirmation again.
+    QTRY_COMPARE_WITH_TIMEOUT(m_sync->problem(), Sync::Unconfirmed, TimeoutMs);
+    m_sync->confirmConfiguration();
+    waitUntilSynced();
+    QVERIFY(openElsewhere(fakeNextcloud.file).contains(QStringLiteral("Newer")));
+    QVERIFY(openElsewhere(localFile()).contains(QStringLiteral("Newer")));
+}
+
+void SyncTest::forgetsTheSyncOfARemovedDatabase()
+{
+    QVERIFY(readFile(Databases::settingsPath()).contains("cloud.example"));
+    m_vault->lock();
+    QVERIFY(m_vault->removeDatabase(Name));
+    QVERIFY(!readFile(Databases::settingsPath()).contains("cloud.example"));
 }
 
 void SyncTest::aDownloadWaitsForAFileMerge_data()
