@@ -35,6 +35,7 @@ private slots:
     void listsWeakAndSharedPasswords();
     void anExcludedEntryLeavesTheReportUntilItIsTakenInAgain();
     void refusesEditsWhileItRuns();
+    void savesAnEditThatStartsTheNextReport();
     void aLockCancelsARunningReport();
 
 private:
@@ -187,6 +188,32 @@ void PasswordReportTest::refusesEditsWhileItRuns()
     QVERIFY(finished.wait(UnlockTimeoutMs));
     QVERIFY(m_vault->addEntry(QString(), fields));
     QTRY_VERIFY_WITH_TIMEOUT(!m_vault->saving(), UnlockTimeoutMs);
+}
+
+void PasswordReportTest::savesAnEditThatStartsTheNextReport()
+{
+    // Like PasswordReportPage.qml, which rates again as soon as it can.
+    bool stale = false;
+    const auto refresh = [this, &stale] {
+        if (stale && !m_vault->busy() && m_vault->startPasswordReport())
+            stale = false;
+    };
+    QObject page;
+    connect(m_vault.data(), &Vault::contentChanged, &page, [&stale, refresh] {
+        stale = true;
+        refresh();
+    });
+    connect(m_vault.data(), &Vault::savingChanged, &page, refresh);
+    connect(m_vault.data(), &Vault::reportingChanged, &page, refresh);
+
+    QSignalSpy finished(m_vault.data(), &Vault::passwordReportFinished);
+    QVariantMap fields;
+    fields.insert(QStringLiteral("Title"), QStringLiteral("Pin"));
+    fields.insert(QStringLiteral("Password"), QStringLiteral("pin1"));
+    QVERIFY(m_vault->addEntry(QString(), fields));
+    QVERIFY(finished.wait(UnlockTimeoutMs));
+    QVERIFY(!m_vault->dirty());
+    QCOMPARE(finished.first().at(1).toInt(), 1);
 }
 
 void PasswordReportTest::aLockCancelsARunningReport()

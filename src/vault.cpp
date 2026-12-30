@@ -706,8 +706,10 @@ bool Vault::change(const Edit &edit)
 void Vault::commitChange()
 {
     setDirty(true);
-    emit contentChanged();
+    // The save starts first: a listener may start a password report, and the
+    // vault would then be too busy to save.
     save();
+    emit contentChanged();
 }
 
 void Vault::save()
