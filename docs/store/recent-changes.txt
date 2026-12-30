@@ -1,3 +1,7 @@
+Fixed: changes could get lost in rare cases, for example when a sync met a merge or an open password report, after a save had failed, or when you deleted a database and added an older copy under the same name. SailVault now saves every change before it syncs, and it merges an older copy instead of replacing the file on your Nextcloud. Please update if you use the sync.
+
+Safer: sync settings that came with a database file always need your confirmation first, also after you change the path. Merging a file with another password no longer deletes entries in your database.
+
 Fixed: KeePass 2 could not open a database with AES-KDF after SailVault had saved it ("Unknown key derivation function"). Now it can. A file saved by an older version opens in KeePass 2 again once this version has saved it. Databases with Argon2 were not affected, and no data was lost.
 
 New: a password report. Open Settings > Password report to see which entries have a weak password and which passwords you use in more than one entry. Tap an entry to change it. Press and hold an entry to leave it out of the report, for example a PIN you cannot change. KeePassXC then leaves it out too.
