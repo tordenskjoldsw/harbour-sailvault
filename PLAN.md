@@ -120,7 +120,8 @@ KDBX 3.0 and 3.1 are read and converted to KDBX 4 when added (section 14).
 | Rust core as static library | Memory safety for parsing and crypto, `zeroize`, links into the binary so the validator only sees allowed system libs |
 | Core does no I/O | Unit-testable on the host; the C++ layer owns files and network |
 | Own KDBX4 codec on established crypto crates | `keepass` crate: only 0.7.17 builds with Rust 1.75 and it drops attachments on save; newer releases need Rust 1.85+ and still drop unknown XML, force KDBX 4.1 and have an unstable merge |
-| Building blocks for the codec | `chacha20`, `twofish`, `flate2` (pure Rust) and `quick-xml` build with Rust 1.75 and have permissive licenses (checked 2026-10-03) |
+| Building blocks for the codec | `chacha20`, `twofish`, `flate2` (pure Rust) and `quick-xml` have permissive licenses (checked 2026-10-03) |
+| Core built outside the SDK | Rust 1.95 on the development computer, linked by `sfdk build`; the SDK has 1.75 (decided 2026-12-30, section 14) |
 | Lossless XML model | Unknown elements and attributes are kept and written back; required for criterion 3 |
 | KDBX file as the only storage | Standard format, readable by KeePassXC, the file is the backup |
 
@@ -623,7 +624,7 @@ Part B - sync with Nextcloud over WebDAV (section 8):
 | KDBX format details misread | Verify against KeePassXC source; fixtures created with KeePassXC (`keepassxc-cli` and the GUI) |
 | KDBX4 fixtures are made by hand and can drift from the documented settings | Steps and parameters fixed in `core/tests/fixtures/README.md`; tests assert format, KDF and cipher of each fixture |
 | Argon2 with high memory too slow on the device | Measured in Phase 2: about 60 ms per iteration per 64 MiB; worker thread with progress |
-| Rust 1.75 in the target too old for a needed crate | Pin compatible versions; fallback: build the static library on the host with a current Rust |
+| Rust 1.75 in the target too old for a needed crate | Happened with Argon2 on several cores; the static library is built on the host with Rust 1.95 since 2026-12-30 |
 | Project goes stale after release | Keep scope small enough to maintain alone |
 
 ## 14. Open decisions
@@ -693,6 +694,29 @@ Decided:
   Verified on the Jolla Phone (2026-12-30): the memory search, reopening
   with the PIN, a wrong PIN, and a longer limit asking for the master
   password. Remaining risk: `docs/threat-model.md`.
+- Argon2 on several cores, core built with Rust 1.95 (2026-12-30). Every
+  unlock ran the lanes of Argon2 one after the other on one core, and an
+  unlock with the PIN adds a second run. `argon2` 0.6 computes them in
+  parallel with the same result, but needs Rust 1.85; every SDK target up
+  to 5.2.0.23 has 1.75. Waiting for Jolla's newer Rust would leave the date open, so
+  `tools/build-core.sh` builds the core on the development computer with the
+  version named in `core/Cargo.toml`, and `sfdk build` links the static
+  library. The app was always fully compiled, so nothing changes on the
+  phone or for Harbour: the validator accepts both RPMs, and the binary
+  links the same system libraries.
+  Measured on the Jolla Phone: Standard 735 ms before, 325 ms after; High
+  1954 ms and 834 ms (`docs/spike-results.md`). The settings of a database
+  stay as they are, so a guessed password costs an attacker the same.
+  Cost: the RPM is no longer built from the sources alone inside the SDK
+  (Jolla's own build service could not build it), and 13 more crates, among
+  them `rayon` and `crossbeam` with much `unsafe` code. All new ones come from
+  RustCrypto, rayon-rs or crossbeam-rs, are MIT or Apache-2.0, are needed by
+  `argon2` and had no known advisory in the OSV database on 2026-12-30. When
+  an SDK with Rust 1.95 is out, the core can move back into the SDK build.
+  The newer Rust also allowed `quick-xml` 0.41, which fixes
+  RUSTSEC-2026-0194 and -0195 (the first was worked around, the second did
+  not apply). `serde_json` went to 1.0.157; the core does not use what
+  RUSTSEC-2026-0649, -0650 and -0659 are about.
 - Deletions from foreign copies (2026-12-30): a merge applies the deletion
   records of the other copy only if it was unlocked with the same
   credentials. Reason: the records carry no proof of who deleted what and
@@ -996,8 +1020,9 @@ Decided:
   types without a KeePassXC mapping keep all fields as custom attributes.
 - Random source (2026-10-03): `getrandom` in the core, documented exception
   to the no-I/O rule. The 0.2 line, because the 0.3 line's wasm
-  dependencies have manifests that the SDK's cargo 1.75 cannot parse,
-  although they are never built for the target.
+  dependencies have manifests that the SDK's cargo 1.75 could not parse,
+  although they are never built for the target. The reason is gone since
+  2026-12-30; there is no need to change.
 - Changed file on save (2026-10-03): until Phase 5 brings merging, a file
   that another program changed while the database was unlocked is replaced;
   the backup keeps that version and the UI says so. Refusing would leave

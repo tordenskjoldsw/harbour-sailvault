@@ -161,13 +161,21 @@ plain text, so SailVault offers to delete it after the import. Details:
 ## Building
 
 You need the [Sailfish SDK](https://docs.sailfishos.org/Tools/Sailfish_SDK/)
-(tested with 3.13) and its aarch64 build target. The Rust dependencies are
-vendored in `core/vendor`, so the build works offline.
+(tested with 3.13) and its aarch64 build target. The Rust core needs a newer
+Rust than the SDK has, so it is built on your computer first, with
+[rustup](https://rustup.rs/), and `sfdk build` links it. The Rust
+dependencies are vendored in `core/vendor`, so both steps work offline once
+the toolchain is installed.
 
 ```sh
+rustup toolchain install 1.95.0 --profile minimal \
+    --target aarch64-unknown-linux-gnu --target armv7-unknown-linux-gnueabihf
+tools/build-core.sh
 sfdk config --global --push target SailfishOS-5.1.0.11-aarch64
 sfdk build
 ```
+
+Run `tools/build-core.sh` again after every change in `core/`.
 
 The RPM lands in `RPMS/`. To run the Harbour validator on it:
 
@@ -176,7 +184,7 @@ sfdk -c no-fix-version build
 sfdk check RPMS/harbour-sailvault-*.rpm
 ```
 
-The core tests run on the host and need Rust 1.75 or newer. The writer
+The core tests run on the host and need Rust 1.95 or newer. The writer
 tests open the saved files with `keepassxc-cli`, so install KeePassXC first:
 
 ```sh

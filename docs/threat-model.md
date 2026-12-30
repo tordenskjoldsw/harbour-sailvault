@@ -375,7 +375,8 @@ Limits:
   buffers, but the compiler leaves further copies on the stack. The calls
   that open, create and save a database and those of the quick unlock run on
   128 KiB of stack that are overwritten afterwards. Up to 0.8.4 they were
-  not, and the composite key could stay in memory after a lock.
+  not, and the composite key could stay in memory after a lock. The threads
+  that compute Argon2 wipe theirs the same way before they end.
   `tools/run-quick-unlock-residue.sh` checks this, also without a PIN.
   Registers are not wiped.
 - **JSON parser buffers are not wiped.** When reading a Bitwarden export,

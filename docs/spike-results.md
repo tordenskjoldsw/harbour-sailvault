@@ -244,3 +244,18 @@ decompression now reads in 64 KiB chunks into a buffer that wipes itself
 when it grows; the difference stays far below the 0.5 s target. The
 import merge runs on the UI thread and takes about 20 ms, a frame or two,
 for 1000 items.
+
+## Argon2 on several cores
+
+Jolla Phone (Sailfish OS 5.2), 2026-12-30, Argon2id with 4 lanes. Before:
+`argon2` 0.5 on one core. After: `argon2` 0.6 with `parallel`, one thread
+per lane. Same results from both.
+
+| Level | Phone before | Phone after | PC before | PC after |
+|-------|--------------|-------------|-----------|----------|
+| Standard (256 MiB, 3 iterations) | 735 ms | 325 ms | 279 ms | 108 ms |
+| High (512 MiB, 4) | 1954 ms | 834 ms | 756 ms | 287 ms |
+| Maximum (1 GiB, 4) | not measured | not measured | 1543 ms | 571 ms |
+
+The values before are lower than in the table above; the cause was not
+examined.

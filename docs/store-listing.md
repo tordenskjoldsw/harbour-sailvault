@@ -27,7 +27,8 @@ Utilities.
 ## Binaries
 
 Harbour asks for at least aarch64 and armv7hl, both built from the
-release tag and checked with `sfdk check`:
+release tag and checked with `sfdk check`. `tools/build-core.sh` comes
+first; it builds the Rust core for both:
 
 - `harbour-sailvault-<version>-1.aarch64.rpm`: `sfdk build` (target
   `SailfishOS-5.1.0.11-aarch64`)
