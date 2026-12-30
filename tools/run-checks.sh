@@ -57,6 +57,7 @@ step "core clippy" cargo clippy --offline --locked --manifest-path "$manifest" \
     --all-targets -- -D warnings
 step "$test_name" "$@"
 step "bridge tests" env QT_QPA_PLATFORM=offscreen tools/run-bridge-tests.sh
+step "no keys in memory after a lock" tools/run-quick-unlock-residue.sh
 step "saved files open in KeePass 2" tools/check-keepass2.sh
 step "strength estimate as in KeePassXC" tools/check-password-strength.sh
 step "third-party notices" python3 tools/gen-third-party-licenses.py --check
