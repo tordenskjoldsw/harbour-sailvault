@@ -3,7 +3,7 @@ use std::fmt;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use sha2::digest::generic_array::GenericArray;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -105,13 +105,15 @@ fn xml_key_file(content: &[u8]) -> Result<Option<Zeroizing<[u8; KEY_LENGTH]>>> {
                     root_seen = true;
                 }
                 if path.len() == 2 && path[1] == b"Key" && name == b"Data" {
-                    // The duplicate check compares every pair of attributes.
+                    // Crafted names can slow the duplicate check down.
                     let mut attributes = element.attributes();
                     attributes.with_checks(false);
                     hash = attributes
                         .flatten()
                         .find(|attribute| attribute.key.local_name().as_ref() == b"Hash")
-                        .and_then(|attribute| attribute.unescape_value().ok())
+                        .and_then(|attribute| {
+                            attribute.normalized_value(XmlVersion::Implicit1_0).ok()
+                        })
                         .map(std::borrow::Cow::into_owned);
                 }
                 path.push(name);

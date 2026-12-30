@@ -225,7 +225,7 @@ var packages = [
  },
  {
   "name": "quick-xml",
-  "version": "0.39.4",
+  "version": "0.41.0",
   "license": "MIT",
   "text": 31
  },
@@ -261,7 +261,7 @@ var packages = [
  },
  {
   "name": "serde_json",
-  "version": "1.0.151",
+  "version": "1.0.157",
   "license": "MIT",
   "text": 0
  },

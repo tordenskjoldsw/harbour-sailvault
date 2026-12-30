@@ -22,7 +22,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 hkdf = "0.12"
 hmac = "0.12"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-quick-xml = "0.39"
+quick-xml = "0.41"
 rayon = "1"
 salsa20 = { version = "0.10", features = ["zeroize"] }
 serde = { version = "1", features = ["derive"] }

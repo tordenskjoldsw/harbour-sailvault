@@ -33,7 +33,7 @@ correct and authenticates every byte before using it.
 | M1 timers during suspend | fixed: deadlines on CLOCK_BOOTTIME, checked on access, on activation and by a 5 s watchdog | `a5f8585` |
 | M2 unwiped key material | fixed: zeroize features for aes, cbc, chacha20, twofish; core-owned zeroized Argon2 memory; inner stream dropped after parsing. HMAC and SHA-2 states cannot be wiped (no crate support), documented in the threat model | `fcc1f38` |
 | L1 late unlock in background | fixed | `a5f8585` |
-| L2 RUSTSEC-2026-0194 | mitigated: duplicate check off, 64 attributes per element; upgrade needs Rust 1.79 | `fcc1f38` |
+| L2 RUSTSEC-2026-0194 | mitigated: duplicate check off, 64 attributes per element; quick-xml 0.41 since 2026-12-30 | `fcc1f38` |
 | L3 partial RELRO | fixed: BIND_NOW, checked with readelf | `0afd2d5` |
 | L4 symbol table | fixed: binary stripped; dynamic exports stay for the booster | `0afd2d5` |
 | L5 `--locked` | fixed | `0afd2d5` |

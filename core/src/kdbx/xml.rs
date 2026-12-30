@@ -3,7 +3,7 @@ use std::fmt;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::error::{KdbxError, Result};
@@ -224,9 +224,9 @@ fn element(start: &BytesStart<'_>) -> Result<Element> {
         .map_err(|_| KdbxError::InvalidXml("element name"))?
         .to_owned();
     let mut attributes = Vec::new();
-    // The duplicate-name check is quadratic in the attribute count
-    // (RUSTSEC-2026-0194); the fixed quick-xml needs a newer Rust than the
-    // SDK target has, so the check is off and the count is capped instead.
+    // The duplicate-name check was quadratic in the attribute count
+    // (RUSTSEC-2026-0194) and crafted names can still slow it down in
+    // quick-xml 0.41, so it stays off and the count is capped instead.
     let mut parsed = start.attributes();
     parsed.with_checks(false);
     for attribute in parsed {
@@ -238,7 +238,7 @@ fn element(start: &BytesStart<'_>) -> Result<Element> {
             .map_err(|_| KdbxError::InvalidXml("attribute name"))?
             .to_owned();
         let value = attribute
-            .unescape_value()
+            .normalized_value(XmlVersion::Implicit1_0)
             .map_err(|_| KdbxError::InvalidXml("attribute value"))?
             .into_owned();
         attributes.push((key, value));
@@ -408,7 +408,8 @@ pub(crate) fn is_xml10_char(character: char) -> bool {
 
 /// Escapes markup and drops the characters XML 1.0 forbids. A carriage
 /// return becomes a character reference, because a parser turns a literal
-/// one into a line feed.
+/// one into a line feed; so do line feeds and tabs in attributes, which a
+/// parser turns into spaces.
 fn escape(text: &str, attribute: bool, out: &mut SecretBuffer) {
     for character in text.chars() {
         match character {
@@ -416,6 +417,8 @@ fn escape(text: &str, attribute: bool, out: &mut SecretBuffer) {
             '>' => out.extend_from_slice(b"&gt;"),
             '&' => out.extend_from_slice(b"&amp;"),
             '"' if attribute => out.extend_from_slice(b"&quot;"),
+            '\n' if attribute => out.extend_from_slice(b"&#10;"),
+            '\t' if attribute => out.extend_from_slice(b"&#9;"),
             '\r' => out.extend_from_slice(b"&#13;"),
             character if !is_xml10_char(character) => {}
             character => out.extend_from_slice(character.encode_utf8(&mut [0u8; 4]).as_bytes()),
@@ -586,10 +589,10 @@ mod tests {
     }
 
     #[test]
-    fn carriage_returns_survive_and_forbidden_references_are_dropped() {
+    fn whitespace_survives_and_forbidden_references_are_dropped() {
         let root = Element {
             name: "KeePassFile".into(),
-            attributes: vec![("a".into(), "x\ry".into())],
+            attributes: vec![("a".into(), "x\r\n\ty".into())],
             children: vec![Node::Text(Zeroizing::new("one\r\ntwo\rthree".into()))],
         };
         let written = written(&root);
