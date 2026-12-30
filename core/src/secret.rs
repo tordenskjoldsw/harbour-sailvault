@@ -1,11 +1,11 @@
 //! Growable buffers for plaintext. A growing `Vec` or `String` frees its old
 //! allocation without wiping it; these move the contents into a larger
-//! allocation and wipe the old one.
+//! allocation and wipe the old one. Also wipes the stack after a call.
 
 use std::io;
 use std::ops::Deref;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Output that file sections are serialized into.
 pub(crate) trait ByteSink {
@@ -95,6 +95,31 @@ pub(crate) fn push_str(text: &mut Zeroizing<String>, addition: &str) {
         *text = Zeroizing::new(grown);
     }
     text.push_str(addition);
+}
+
+/// Twice what opening and saving a database, the deepest calls, need.
+const WIPED_STACK_BYTES: usize = 128 * 1024;
+
+/// Runs `call` and overwrites the stack it used: hashes and moved values
+/// leave copies of keys there that nothing else wipes. The result must not
+/// be a secret itself.
+pub(crate) fn wiping_the_stack<T>(call: impl FnOnce() -> T) -> T {
+    let result = run_below(call);
+    overwrite_below();
+    result
+}
+
+// Neither may be inlined: both must start at the same depth.
+#[inline(never)]
+fn run_below<T>(call: impl FnOnce() -> T) -> T {
+    call()
+}
+
+#[inline(never)]
+fn overwrite_below() {
+    let mut below = [0u8; WIPED_STACK_BYTES];
+    below.zeroize();
+    std::hint::black_box(&below);
 }
 
 #[cfg(test)]

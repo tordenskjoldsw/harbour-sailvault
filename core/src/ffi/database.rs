@@ -1,6 +1,9 @@
-use super::{bytes, status, utf8, SvBytes, SvDatabase, SvMergeChanges, SV_INVALID_ARGUMENT, SV_OK};
+use super::{
+    bytes, hand_out, status, utf8, SvBytes, SvDatabase, SvMergeChanges, SV_INVALID_ARGUMENT, SV_OK,
+};
 use super::{SV_KDF_HIGH, SV_KDF_MAXIMUM, SV_KDF_STANDARD};
 use crate::kdbx::{self, CompositeKey, Database, KdfLevel};
+use crate::secret::wiping_the_stack;
 
 fn level(kdf_level: u32) -> Option<KdfLevel> {
     match kdf_level {
@@ -70,20 +73,13 @@ pub unsafe extern "C" fn sv_database_open(
     ) else {
         return SV_INVALID_ARGUMENT;
     };
-    let key = match CompositeKey::new(
-        has_password.then_some(password),
-        (!key_file.is_empty()).then_some(key_file),
-    ) {
-        Ok(key) => key,
-        Err(error) => return status(error),
-    };
-    match Database::open(data, key) {
-        Ok(database) => {
-            *out = Box::into_raw(Box::new(SvDatabase { database }));
-            SV_OK
-        }
-        Err(error) => status(error),
-    }
+    hand_out(out, || {
+        let key = CompositeKey::new(
+            has_password.then_some(password),
+            (!key_file.is_empty()).then_some(key_file),
+        )?;
+        Database::open(data, key)
+    })
 }
 
 /// Creates a new, empty database named `name`, protected by `password` with
@@ -122,17 +118,12 @@ pub unsafe extern "C" fn sv_database_create(
     let Some(level) = level(kdf_level) else {
         return SV_INVALID_ARGUMENT;
     };
-    let created = CompositeKey::new(Some(password), None)
-        .and_then(|key| Database::create(key, name, level, now))
-        .and_then(|database| Ok((database.save()?, database)));
-    match created {
-        Ok((file, database)) => {
-            *file_out = SvBytes::new(file);
-            *out = Box::into_raw(Box::new(SvDatabase { database }));
-            SV_OK
-        }
-        Err(error) => status(error),
-    }
+    hand_out(out, || {
+        let key = CompositeKey::new(Some(password), None)?;
+        let database = Database::create(key, name, level, now)?;
+        *file_out = SvBytes::new(database.save()?);
+        Ok(database)
+    })
 }
 
 /// Locks the database: drops and zeroizes all decrypted data.
@@ -162,7 +153,7 @@ pub unsafe extern "C" fn sv_database_save(database: *const SvDatabase, out: *mut
         return SV_INVALID_ARGUMENT;
     };
     *out = SvBytes::EMPTY;
-    match database.database.save() {
+    match wiping_the_stack(|| database.database.save()) {
         Ok(file) => {
             *out = SvBytes::new(file);
             SV_OK
@@ -231,13 +222,7 @@ pub unsafe extern "C" fn sv_database_open_like(
     let (Some(like), Some(data)) = (like.as_ref(), bytes(data, data_length)) else {
         return SV_INVALID_ARGUMENT;
     };
-    match like.database.open_like(data) {
-        Ok(database) => {
-            *out = Box::into_raw(Box::new(SvDatabase { database }));
-            SV_OK
-        }
-        Err(error) => status(error),
-    }
+    hand_out(out, || like.database.open_like(data))
 }
 
 /// Merges `source`, another copy of the database, into `database` (see

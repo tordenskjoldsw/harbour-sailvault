@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::bitwarden::ImportError;
 use crate::kdbx::{Database, KdbxError, NewGroup, Result};
+use crate::secret::wiping_the_stack;
 
 pub const SV_OK: i32 = 0;
 pub const SV_INVALID_ARGUMENT: i32 = 1;
@@ -219,6 +220,18 @@ fn import_status(error: ImportError) -> i32 {
         | ImportError::InvalidUtf8
         | ImportError::InvalidJson => SV_CORRUPTED,
     }
+}
+
+/// Opens a database and moves it to the heap, both on a stack that is wiped:
+/// its keys pass through there on the way.
+fn hand_out(out: &mut *mut SvDatabase, open: impl FnOnce() -> Result<Database>) -> i32 {
+    wiping_the_stack(|| match open() {
+        Ok(database) => {
+            *out = Box::into_raw(Box::new(SvDatabase { database }));
+            SV_OK
+        }
+        Err(error) => status(error),
+    })
 }
 
 /// Writes the value of `result` to `out` and returns the status; `out` is
