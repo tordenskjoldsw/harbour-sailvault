@@ -8,6 +8,7 @@
 #include <QThreadPool>
 #include <QVector>
 
+#include "boottime.h"
 #include "corebridge.h"
 #include "databasefile.h"
 #include "databases.h"
@@ -88,6 +89,9 @@ uint32_t characterClass(bool selected, int flag)
     return selected ? static_cast<uint32_t>(flag) : 0u;
 }
 
+const long long HourMs = 60 * 60 * 1000;
+const int MinPinLength = 6;
+
 // One-time password secrets, in KeePassXC's and KeePass's attributes, are
 // shown hidden even when a file stores them unprotected.
 bool isOneTimePasswordSecret(const QString &key)
@@ -156,6 +160,8 @@ Vault::Vault(QObject *parent)
     }
 
     connect(&m_autoLock, &AutoLock::expired, this, &Vault::lockAutomatically);
+    connect(&m_quickUnlock, &QuickUnlock::readyChanged, this, &Vault::quickUnlockReadyChanged);
+    connect(this, &Vault::contentChanged, this, &Vault::quickUnlockChanged);
     connect(qApp, &QCoreApplication::aboutToQuit, this, &Vault::lock);
 }
 
@@ -197,6 +203,11 @@ bool Vault::busy() const
     return m_saving || m_merging || m_reporting;
 }
 
+bool Vault::lockHasToWait() const
+{
+    return busy() || m_loadingQuickUnlock;
+}
+
 bool Vault::reporting() const
 {
     return m_reporting;
@@ -218,6 +229,7 @@ void Vault::setDatabaseName(const QString &name)
     if (m_state != Locked || m_databaseName == name || (!name.isEmpty() && !Databases::exists(name)))
         return;
     m_databaseName = name;
+    m_quickUnlock.clear();
     setError(NoError);
     emit databaseNameChanged();
 }
@@ -279,6 +291,7 @@ bool Vault::removeDatabase(const QString &name)
         return false;
     if (m_databaseName == name) {
         m_databaseName.clear();
+        m_quickUnlock.clear();
         setError(NoError);
         emit databaseNameChanged();
         saveSettings();
@@ -314,6 +327,148 @@ void Vault::unlock(const QString &password)
                                                         keyFile, password.toUtf8()));
 }
 
+bool Vault::quickUnlockReady() const
+{
+    return m_quickUnlock.ready();
+}
+
+int Vault::quickUnlockHours() const
+{
+    return static_cast<int>(sv_database_quick_unlock_hours(m_database.get()));
+}
+
+bool Vault::loadingQuickUnlock() const
+{
+    return m_loadingQuickUnlock;
+}
+
+bool Vault::isAcceptablePin(const QString &pin) const
+{
+    QByteArray bytes = pin.toUtf8();
+    const bool acceptable = sv_pin_acceptable(bytePointer(bytes),
+                                              static_cast<size_t>(bytes.size()));
+    secureWipe(bytes);
+    return acceptable;
+}
+
+void Vault::unlockWithPin(const QString &pin)
+{
+    // An incomplete PIN is a slip and does not cost the attempt.
+    if (m_state != Locked || pin.length() < MinPinLength)
+        return;
+    CoreTicket ticket = m_quickUnlock.take();
+    if (!ticket)
+        return;
+    const int attempt = startUnlocking(m_databaseName);
+    m_unlockingWithPin = true;
+    QThreadPool::globalInstance()->start(
+        new PinUnlockTask(this, m_unlockCancelled, attempt,
+                          Databases::databasePath(m_databaseName), std::move(ticket),
+                          pin.toUtf8()));
+}
+
+bool Vault::isMasterPassword(const QString &password)
+{
+    const SvDatabase *handle = database();
+    QByteArray keyFile;
+    if (!handle
+        || (Databases::hasKeyFile(m_databaseName)
+            && readBoundedFile(Databases::keyFilePath(m_databaseName), MaxKeyFileBytes, keyFile)
+                   != SV_OK))
+        return false;
+    QByteArray bytes = password.toUtf8();
+    const bool correct = sv_database_has_credentials(
+        handle, bytePointer(bytes), static_cast<size_t>(bytes.size()), bytePointer(keyFile),
+        static_cast<size_t>(keyFile.size()));
+    secureWipe(bytes);
+    secureWipe(keyFile);
+    return correct;
+}
+
+bool Vault::setPin(const QString &pin, int hours, const QString &masterPassword)
+{
+    if (busy() || m_loadingQuickUnlock || !isMasterPassword(masterPassword))
+        return false;
+    m_passwordEnteredMs = bootTimeMs();
+    // Deriving the PIN and writing it are one save: edits and locks wait.
+    setSaving(true);
+    QThreadPool::globalInstance()->start(new PinTask(this, m_attempt, m_database.get(),
+                                                     pin.toUtf8(), static_cast<uint32_t>(hours)));
+    return true;
+}
+
+void Vault::onPinDerived(int attempt, int status, qulonglong handle)
+{
+    CoreQuickUnlock quickUnlock(reinterpret_cast<SvQuickUnlock *>(handle));
+    if (attempt == m_attempt && m_state == Unlocked) {
+        if (status == SV_OK)
+            status = sv_database_enable_quick_unlock(m_database.get(), quickUnlock.release());
+        if (status == SV_OK) {
+            setDirty(true);
+            startSaveTask();
+            emit contentChanged();
+            return;
+        }
+        emit setPinFailed();
+    }
+    setSaving(false);
+    resumePendingLock();
+}
+
+bool Vault::setQuickUnlockHours(int hours, const QString &masterPassword)
+{
+    const bool longer = hours > quickUnlockHours();
+    if (longer && !isMasterPassword(masterPassword))
+        return false;
+    const bool stored = change([&](SvDatabase *database, int64_t, bool &changed) {
+        changed = true;
+        return sv_database_set_quick_unlock_hours(database, static_cast<uint32_t>(hours));
+    });
+    if (stored && longer)
+        m_passwordEnteredMs = bootTimeMs();
+    return stored;
+}
+
+bool Vault::disableQuickUnlock()
+{
+    return !m_loadingQuickUnlock && change([&](SvDatabase *database, int64_t, bool &changed) {
+        return sv_database_disable_quick_unlock(database, &changed);
+    });
+}
+
+void Vault::loadQuickUnlock()
+{
+    SvStoredQuickUnlock *stored = nullptr;
+    if (sv_database_stored_quick_unlock(m_database.get(), &stored) != SV_OK)
+        return;
+    m_loadingQuickUnlock = true;
+    emit quickUnlockChanged();
+    QThreadPool::globalInstance()->start(
+        new QuickUnlockTask(this, m_attempt, CoreStoredQuickUnlock(stored)));
+}
+
+void Vault::onQuickUnlockLoaded(int attempt, qulonglong handle)
+{
+    CoreQuickUnlock quickUnlock(reinterpret_cast<SvQuickUnlock *>(handle));
+    if (attempt == m_attempt && m_database && quickUnlock)
+        sv_database_use_quick_unlock(m_database.get(), quickUnlock.release());
+    m_loadingQuickUnlock = false;
+    emit quickUnlockChanged();
+    resumePendingLock();
+}
+
+void Vault::holdTicket()
+{
+    // Changes that this lock discards may be to the PIN: the file still has
+    // the previous one.
+    if (m_dirty)
+        return;
+    m_pinDeadlineMs = m_passwordEnteredMs + quickUnlockHours() * HourMs;
+    SvTicket *ticket = nullptr;
+    if (bootTimeMs() < m_pinDeadlineMs && sv_ticket_issue(m_database.get(), &ticket) == SV_OK)
+        m_quickUnlock.hold(CoreTicket(ticket), m_pinDeadlineMs);
+}
+
 void Vault::addDatabase(const QString &name, const QString &password, int kdfLevel)
 {
     if (m_state != Locked || m_sourcePath.isEmpty() || !Databases::isValidName(name)
@@ -343,6 +498,8 @@ int Vault::startUnlocking(const QString &name, const QStringList &sources)
 {
     m_unlockingName = name;
     m_unlockingSources = sources;
+    m_unlockingWithPin = false;
+    m_quickUnlock.clear();
     setError(NoError);
     setState(Unlocking);
     return ++m_attempt;
@@ -354,7 +511,15 @@ void Vault::onUnlockFinished(int attempt, int status, qulonglong handle, const Q
     if (m_state != Unlocking || attempt != m_attempt)
         return;
     if (status != SV_OK) {
-        setError(errorFor(status));
+        setError(m_unlockingWithPin && status == SV_INVALID_CREDENTIALS ? WrongPin
+                                                                        : errorFor(status));
+        setState(Locked);
+        return;
+    }
+    if (!m_unlockingWithPin) {
+        m_passwordEnteredMs = bootTimeMs();
+    } else if (bootTimeMs() >= m_pinDeadlineMs) {
+        // The phone may have slept during the unlock.
         setState(Locked);
         return;
     }
@@ -369,6 +534,7 @@ void Vault::onUnlockFinished(int attempt, int status, qulonglong handle, const Q
     clearSource();
     setAddedOriginals(m_unlockingSources);
     saveSettings();
+    loadQuickUnlock();
     setState(Unlocked);
     m_autoLock.start();
 }
@@ -377,9 +543,9 @@ void Vault::lock()
 {
     m_autoLock.stop();
     m_clipboard.clear();
-    if (busy()) {
-        // The task still reads the handle; its result handler locks. A
-        // report gives way to the lock at its next entry.
+    if (lockHasToWait()) {
+        // The task still reads the handle, or loads what the PIN needs
+        // after this lock; its result handler locks. A report gives way to the lock at its next entry.
         cancelPasswordReport();
         if (m_pendingLock == PendingLock::None)
             m_pendingLock = PendingLock::Manual;
@@ -392,6 +558,7 @@ void Vault::lock()
     }
     if (!m_database)
         return;
+    holdTicket();
     m_database.reset();
     m_fileDigest.clear();
     setAddedOriginals(QStringList());
@@ -419,7 +586,7 @@ void Vault::lockAutomatically()
 {
     if (m_state != Unlocked)
         return;
-    if (busy()) {
+    if (lockHasToWait()) {
         cancelPasswordReport();
         m_pendingLock = PendingLock::Automatic;
         return;
@@ -711,6 +878,11 @@ void Vault::save()
     if (m_state != Unlocked || busy() || !m_dirty || !m_database)
         return;
     setSaving(true);
+    startSaveTask();
+}
+
+void Vault::startSaveTask()
+{
     QThreadPool::globalInstance()->start(
         new SaveTask(this, m_attempt, m_database.get(), Databases::databasePath(m_databaseName),
                      m_fileDigest));
@@ -925,7 +1097,7 @@ bool Vault::removeMergedFile()
 void Vault::resumePendingLock()
 {
     // A save the merge started handles the lock when it finishes.
-    if (busy())
+    if (lockHasToWait())
         return;
     const PendingLock pending = m_pendingLock;
     m_pendingLock = PendingLock::None;

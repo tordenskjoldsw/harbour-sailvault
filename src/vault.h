@@ -15,6 +15,7 @@
 #include "autolock.h"
 #include "clipboardguard.h"
 #include "corebridge.h"
+#include "quickunlock.h"
 
 // Owns the unlocked database handle and the lock state. QML gets list
 // titles and user names, and field values one at a time when a page shows,
@@ -42,6 +43,13 @@ class Vault : public QObject
     Q_PROPERTY(QString sourceKeyFilePath READ sourceKeyFilePath WRITE setSourceKeyFilePath NOTIFY sourceKeyFilePathChanged)
     Q_PROPERTY(bool sourceFromKdbx3 READ sourceFromKdbx3 NOTIFY sourcePathChanged)
     Q_PROPERTY(QStringList addedOriginals READ addedOriginals NOTIFY addedOriginalsChanged)
+    // The locked database can be reopened with its PIN.
+    Q_PROPERTY(bool quickUnlockReady READ quickUnlockReady NOTIFY quickUnlockReadyChanged)
+    // The time limit in hours, 0 while the quick unlock is off or the
+    // database is locked.
+    Q_PROPERTY(int quickUnlockHours READ quickUnlockHours NOTIFY quickUnlockChanged)
+    // The settings are still being read after an unlock.
+    Q_PROPERTY(bool loadingQuickUnlock READ loadingQuickUnlock NOTIFY quickUnlockChanged)
     Q_PROPERTY(int clipboardClearSeconds READ clipboardClearSeconds CONSTANT)
 
 public:
@@ -55,6 +63,7 @@ public:
     enum Error {
         NoError,
         WrongCredentials,
+        WrongPin,
         InvalidKeyFile,
         NotKdbx,
         UnsupportedFormat,
@@ -108,6 +117,9 @@ public:
     // locks.
     QStringList addedOriginals() const;
     int clipboardClearSeconds() const;
+    bool quickUnlockReady() const;
+    int quickUnlockHours() const;
+    bool loadingQuickUnlock() const;
 
     // Null when locked, when a lock deadline has passed or while a requested
     // lock waits for a save.
@@ -117,6 +129,21 @@ public:
     bool addImport(const SvImport *import, int &added, int &updated);
 
     Q_INVOKABLE void unlock(const QString &password);
+    // Reopens the locked database with its PIN. The PIN gets one attempt;
+    // after a wrong one only the master password unlocks.
+    Q_INVOKABLE void unlockWithPin(const QString &pin);
+    Q_INVOKABLE bool isAcceptablePin(const QString &pin) const;
+    // Whether password, with the stored key file, opens the open database.
+    Q_INVOKABLE bool isMasterPassword(const QString &password);
+    // Turns the quick unlock on or replaces its PIN, and saves; reports
+    // setPinFailed when that did not work. hours is 1, 3, 6 or 12 and counts
+    // from the last time the master password was entered. It is needed here
+    // too, or someone at the open app could set a PIN to come back with;
+    // false when it is wrong or the vault is busy.
+    Q_INVOKABLE bool setPin(const QString &pin, int hours, const QString &masterPassword);
+    // A longer limit needs the master password, a shorter one does not.
+    Q_INVOKABLE bool setQuickUnlockHours(int hours, const QString &masterPassword = QString());
+    Q_INVOKABLE bool disableQuickUnlock();
     // Unlocks the source files and stores copies under name, which then
     // becomes the database; an existing database is never replaced. A KDBX
     // 3 source is stored as KDBX 4 with the key derivation kdfLevel.
@@ -216,6 +243,9 @@ signals:
     void sourcePathChanged();
     void sourceKeyFilePathChanged();
     void addedOriginalsChanged();
+    void quickUnlockReadyChanged();
+    void quickUnlockChanged();
+    void setPinFailed();
     void lockedAutomatically();
     // The entries or groups changed; lists reload.
     void contentChanged();
@@ -245,6 +275,8 @@ signals:
 
 private slots:
     void onUnlockFinished(int attempt, int status, qulonglong handle, const QByteArray &digest);
+    void onQuickUnlockLoaded(int attempt, qulonglong handle);
+    void onPinDerived(int attempt, int status, qulonglong handle);
     void onSaveFinished(int attempt, int status, const QByteArray &digest,
                         bool replacedChangedFile);
     void onMergeOpened(int attempt, int status, qulonglong handle);
@@ -262,6 +294,14 @@ private:
     // Enters Unlocking for a task that opens the database name, copied from
     // sources when it adds one; returns the task's attempt.
     int startUnlocking(const QString &name, const QStringList &sources = QStringList());
+    // Keeps what the PIN needs to reopen the database that is about to lock.
+    void holdTicket();
+    // Opens the stored settings in the background: it takes as long as the
+    // unlock itself.
+    void loadQuickUnlock();
+    bool lockHasToWait() const;
+    // The part of a save that runs once saving is set.
+    void startSaveTask();
     void setAddedOriginals(const QStringList &paths);
     void clearSource();
     // Marks the in-memory change and starts the save.
@@ -305,12 +345,19 @@ private:
     // The database the running unlock, add or create task opens.
     QString m_unlockingName;
     QStringList m_unlockingSources;
+    bool m_unlockingWithPin = false;
+    // When the master password last opened the database, on CLOCK_BOOTTIME.
+    long long m_passwordEnteredMs = 0;
+    // Of the last ticket; an unlock with it has to finish by then.
+    long long m_pinDeadlineMs = 0;
+    bool m_loadingQuickUnlock = false;
     QStringList m_addedOriginals;
     QString m_sourcePath;
     bool m_sourceFromKdbx3 = false;
     QString m_sourceKeyFilePath;
     AutoLock m_autoLock;
     ClipboardGuard m_clipboard;
+    QuickUnlock m_quickUnlock;
 };
 
 #endif // VAULT_H

@@ -16,6 +16,7 @@ HEADERS += \
     src/passwordstrength.h \
     src/sync.h \
     src/estimator.h \
+    src/quickunlock.h \
     src/vault.h \
     src/vaulttasks.h \
     src/wipedstack.h
@@ -31,6 +32,7 @@ SOURCES += \
     src/nextcloud.cpp \
     src/passwordstrength.cpp \
     src/sync.cpp \
+    src/quickunlock.cpp \
     src/vault.cpp \
     src/vaulttasks.cpp
 

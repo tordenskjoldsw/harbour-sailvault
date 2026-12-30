@@ -1,8 +1,9 @@
 #!/bin/sh
 # Builds and runs the tests of the C++ bridge on the host (tests/bridge),
 # without a device: bridge-tests, the real Vault with the host build of the
-# Rust core and the real strength estimator, and sync-tests, the real Sync
-# against a Nextcloud in memory. Needs cargo and Qt 5 with qmake.
+# Rust core and the real strength estimator, quick-unlock-tests, reopening
+# with a PIN, and sync-tests, the real Sync against a Nextcloud in memory.
+# Needs cargo and Qt 5 with qmake.
 #
 # Usage: tools/run-bridge-tests.sh                               # all tests
 #        tools/run-bridge-tests.sh sync-tests [QtTest arguments] # one of them
@@ -12,11 +13,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 build=$root/build-bridge-tests
 qmake=${QMAKE:-$(command -v qmake-qt5 || command -v qmake)}
 
-tests="bridge-tests sync-tests"
+tests="bridge-tests quick-unlock-tests sync-tests"
 if [ $# -gt 0 ]; then
     case "$1" in
-        bridge-tests | sync-tests) tests=$1 ;;
-        *) echo "usage: $0 [bridge-tests|sync-tests [QtTest arguments]]" >&2; exit 2 ;;
+        bridge-tests | quick-unlock-tests | sync-tests) tests=$1 ;;
+        *) echo "usage: $0 [bridge-tests|quick-unlock-tests|sync-tests [QtTest arguments]]" >&2; exit 2 ;;
     esac
     shift
 fi

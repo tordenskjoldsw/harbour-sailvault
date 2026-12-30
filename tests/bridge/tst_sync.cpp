@@ -64,6 +64,7 @@ private slots:
     void aDownloadWaitsForAFileMerge_data();
     void aDownloadWaitsForAFileMerge();
     void aDownloadIsMergedAfterAPasswordReport();
+    void aSyncDoesNotTurnAPinOnAgain();
     void aNewPathKeepsAConfirmation();
     void aNewPathConfirmsNothing();
     void aNewCertificateConfirmsNothing_data();
@@ -346,6 +347,20 @@ void SyncTest::aDownloadIsMergedAfterAPasswordReport()
 
     QTRY_COMPARE_WITH_TIMEOUT(m_sync->state(), Sync::Idle, 20000);
     QVERIFY(openElsewhere(localFile()).contains(QStringLiteral("Computer")));
+}
+
+void SyncTest::aSyncDoesNotTurnAPinOnAgain()
+{
+    QVERIFY(m_vault->setPin(QStringLiteral("271828"), 6, Password));
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->quickUnlockHours(), 6, TimeoutMs);
+    waitUntilSynced();
+    // The other device edits a copy in which the PIN is still on.
+    fakeNextcloud.store(withEntry(fakeNextcloud.file, QStringLiteral("Elsewhere")));
+    QVERIFY(m_vault->disableQuickUnlock());
+    waitUntilSynced();
+
+    QVERIFY(openElsewhere(localFile()).contains(QStringLiteral("Elsewhere")));
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
 }
 
 void SyncTest::aNewPathKeepsAConfirmation()

@@ -8,7 +8,7 @@
 #include <atomic>
 #include <memory>
 
-#include "sailvault_core.h"
+#include "corebridge.h"
 
 class Vault;
 
@@ -36,6 +36,58 @@ private:
     QString m_databasePath;
     QString m_keyFilePath;
     QByteArray m_password;
+};
+
+// Reads the database and opens it with the PIN; the ticket is used up.
+class PinUnlockTask : public QRunnable
+{
+public:
+    PinUnlockTask(Vault *vault, std::shared_ptr<std::atomic_bool> cancelled, int attempt,
+                  const QString &databasePath, CoreTicket ticket, QByteArray pin);
+    ~PinUnlockTask() override;
+
+    void run() override;
+
+private:
+    Vault *m_vault;
+    std::shared_ptr<std::atomic_bool> m_cancelled;
+    int m_attempt;
+    QString m_databasePath;
+    CoreTicket m_ticket;
+    QByteArray m_pin;
+};
+
+// Opens the stored quick unlock settings, which runs the KDF, while the
+// database is already in use.
+class QuickUnlockTask : public QRunnable
+{
+public:
+    QuickUnlockTask(Vault *vault, int attempt, CoreStoredQuickUnlock stored);
+
+    void run() override;
+
+private:
+    Vault *m_vault;
+    int m_attempt;
+    CoreStoredQuickUnlock m_stored;
+};
+
+// Derives a new PIN, which runs the KDF. The vault keeps the handle alive
+// and read-only until the result arrives.
+class PinTask : public QRunnable
+{
+public:
+    PinTask(Vault *vault, int attempt, const SvDatabase *database, QByteArray pin, uint32_t hours);
+    ~PinTask() override;
+
+    void run() override;
+
+private:
+    Vault *m_vault;
+    int m_attempt;
+    const SvDatabase *m_database;
+    QByteArray m_pin;
+    uint32_t m_hours;
 };
 
 // Serializes the database, which runs the KDF, and replaces the file. The

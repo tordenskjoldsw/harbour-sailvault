@@ -13,6 +13,7 @@ HEADERS += \
     $$ROOT/src/autolock.h \
     $$ROOT/src/clipboardguard.h \
     $$ROOT/src/databases.h \
+    $$ROOT/src/quickunlock.h \
     $$ROOT/src/vault.h
 
 SOURCES += \
@@ -21,6 +22,7 @@ SOURCES += \
     $$ROOT/src/databasefile.cpp \
     $$ROOT/src/databases.cpp \
     $$ROOT/src/estimator.c \
+    $$ROOT/src/quickunlock.cpp \
     $$ROOT/src/vault.cpp \
     $$ROOT/src/vaulttasks.cpp \
     $$ROOT/src/wipedstack.c

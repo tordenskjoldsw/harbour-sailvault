@@ -1,0 +1,525 @@
+// Reopening a locked database with a PIN through the real Vault and core:
+// one attempt, a time limit from the master password on, which is needed to
+// set a PIN, and nothing kept across a restart or for another database.
+#include <QFile>
+#include <QGuiApplication>
+#include <QScopedPointer>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QThreadPool>
+#include <QtTest>
+
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include "databases.h"
+#include "vault.h"
+
+namespace {
+
+const int TimeoutMs = 60000;
+const QString Password = QStringLiteral("made-up master password");
+const QString Pin = QStringLiteral("271828");
+const QString NewPin = QStringLiteral("314159");
+const QString Name = QStringLiteral("Test");
+const int HourSeconds = 60 * 60;
+
+int bootTimeOffsetSeconds = 0;
+
+} // namespace
+
+// Replaces the C library's function in this program, so a test can move the
+// clock the deadlines are measured on.
+extern "C" int clock_gettime(clockid_t clock, timespec *time) noexcept
+{
+    const long result = syscall(SYS_clock_gettime, clock, time);
+    if (result == 0 && clock == CLOCK_BOOTTIME)
+        time->tv_sec += bootTimeOffsetSeconds;
+    return static_cast<int>(result);
+}
+
+class QuickUnlockTest : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void init();
+    void cleanup();
+    void isOffByDefault();
+    void aPinReopensTheDatabase();
+    void aWrongPinAsksForTheMasterPassword();
+    void aWrongMasterPasswordEndsThePin();
+    void thePinExpires();
+    void aPinUnlockDoesNotExtendTheLimit();
+    void aShorterLimitCountsFromTheMasterPassword();
+    void aRestartAsksForTheMasterPassword();
+    void anotherDatabaseEndsThePin();
+    void turningItOffEndsThePin();
+    void aSimplePinIsRefused();
+    void settingAPinNeedsTheMasterPassword();
+    void aLongerLimitNeedsTheMasterPassword();
+    void anIncompletePinKeepsTheAttempt();
+    void aSimplePatternIsAWrongPin();
+    void aPinIsNotSetDuringASave();
+    void aPinThatWasNotSavedOpensNothing();
+    void anAddedDatabaseLosesItsPin();
+    void worksWithAKeyFile();
+    void aLockDuringAPinUnlockEndsThePin();
+    void deletingTheDatabaseEndsThePin();
+    void aLockWhileThePinIsChangedWaitsForIt();
+    void closingWhileThePinIsChangedKeepsTheFile();
+    void thePinExpiresDuringTheUnlock();
+    void theDatabaseIsUsableWhileThePinIsLoaded();
+    void aLockWhileThePinIsLoadedKeepsThePin();
+    void anAddedDatabaseHasNoPinWhenTheAppClosesMeanwhile();
+
+private:
+    void waitFor(Vault::State state);
+    void waitForSave();
+    void enable(int hours);
+    void unlock(const QString &password);
+    void unlockWithPin(const QString &pin);
+
+    QScopedPointer<QTemporaryDir> m_home;
+    QScopedPointer<Vault> m_vault;
+};
+
+void QuickUnlockTest::init()
+{
+    bootTimeOffsetSeconds = 0;
+    m_home.reset(new QTemporaryDir);
+    QVERIFY(m_home->isValid());
+    qputenv("XDG_DATA_HOME", m_home->path().toLocal8Bit() + "/data");
+    qputenv("XDG_CONFIG_HOME", m_home->path().toLocal8Bit() + "/config");
+    m_vault.reset(new Vault);
+    m_vault->createDatabase(Name, Password, Vault::KdfStandard);
+    waitFor(Vault::Unlocked);
+}
+
+void QuickUnlockTest::cleanup()
+{
+    m_vault.reset();
+    m_home.reset();
+}
+
+void QuickUnlockTest::waitFor(Vault::State state)
+{
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->state(), state, TimeoutMs);
+}
+
+void QuickUnlockTest::waitForSave()
+{
+    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->saving(), TimeoutMs);
+    QVERIFY(!m_vault->dirty());
+}
+
+void QuickUnlockTest::enable(int hours)
+{
+    QVERIFY(m_vault->setPin(Pin, hours, Password));
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->quickUnlockHours(), hours, TimeoutMs);
+    waitForSave();
+}
+
+void QuickUnlockTest::unlock(const QString &password)
+{
+    m_vault->unlock(password);
+    QTRY_VERIFY_WITH_TIMEOUT(m_vault->state() != Vault::Unlocking, TimeoutMs);
+    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->loadingQuickUnlock(), TimeoutMs);
+}
+
+void QuickUnlockTest::unlockWithPin(const QString &pin)
+{
+    m_vault->unlockWithPin(pin);
+    QTRY_VERIFY_WITH_TIMEOUT(m_vault->state() != Vault::Unlocking, TimeoutMs);
+    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->loadingQuickUnlock(), TimeoutMs);
+}
+
+void QuickUnlockTest::isOffByDefault()
+{
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+    m_vault->lock();
+    QVERIFY(!m_vault->quickUnlockReady());
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Locked);
+}
+
+void QuickUnlockTest::aPinReopensTheDatabase()
+{
+    enable(6);
+    QVERIFY(!m_vault->quickUnlockReady());
+    m_vault->lock();
+    QVERIFY(m_vault->quickUnlockReady());
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+    QVERIFY(!m_vault->quickUnlockReady());
+
+    // The reopened database saves, and the master password still opens it.
+    QVariantMap fields;
+    fields.insert(QStringLiteral("Title"), QStringLiteral("Added"));
+    QVERIFY(m_vault->addEntry(QString(), fields));
+    waitForSave();
+    m_vault->lock();
+    QVERIFY(m_vault->quickUnlockReady());
+    unlock(Password);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::aWrongPinAsksForTheMasterPassword()
+{
+    enable(6);
+    m_vault->lock();
+    unlockWithPin(QStringLiteral("271829"));
+    QCOMPARE(m_vault->state(), Vault::Locked);
+    QCOMPARE(m_vault->error(), Vault::WrongPin);
+    QVERIFY(!m_vault->quickUnlockReady());
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Locked);
+
+    // The PIN itself stays: it works again after the master password.
+    unlock(Password);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+    m_vault->lock();
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::aWrongMasterPasswordEndsThePin()
+{
+    enable(6);
+    m_vault->lock();
+    unlock(QStringLiteral("wrong"));
+    QCOMPARE(m_vault->error(), Vault::WrongCredentials);
+    QVERIFY(!m_vault->quickUnlockReady());
+}
+
+void QuickUnlockTest::thePinExpires()
+{
+    enable(6);
+    m_vault->lock();
+    bootTimeOffsetSeconds = 6 * HourSeconds - 60;
+    QVERIFY(m_vault->quickUnlockReady());
+    bootTimeOffsetSeconds = 6 * HourSeconds;
+    QVERIFY(!m_vault->quickUnlockReady());
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Locked);
+}
+
+void QuickUnlockTest::aPinUnlockDoesNotExtendTheLimit()
+{
+    enable(6);
+    m_vault->lock();
+    bootTimeOffsetSeconds = 5 * HourSeconds;
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+    m_vault->lock();
+    QVERIFY(m_vault->quickUnlockReady());
+    bootTimeOffsetSeconds = 6 * HourSeconds;
+    QVERIFY(!m_vault->quickUnlockReady());
+
+    unlock(Password);
+    m_vault->lock();
+    QVERIFY(m_vault->quickUnlockReady());
+}
+
+void QuickUnlockTest::aShorterLimitCountsFromTheMasterPassword()
+{
+    enable(6);
+    m_vault->lock();
+    bootTimeOffsetSeconds = 2 * HourSeconds;
+    unlockWithPin(Pin);
+    QVERIFY(!m_vault->setQuickUnlockHours(24, Password));
+    QVERIFY(m_vault->setQuickUnlockHours(1));
+    waitForSave();
+    m_vault->lock();
+    QVERIFY(!m_vault->quickUnlockReady());
+}
+
+void QuickUnlockTest::aRestartAsksForTheMasterPassword()
+{
+    enable(6);
+    m_vault->lock();
+    m_vault.reset(new Vault);
+    QCOMPARE(m_vault->databaseName(), Name);
+    QVERIFY(!m_vault->quickUnlockReady());
+    unlock(Password);
+    QCOMPARE(m_vault->quickUnlockHours(), 6);
+    m_vault->lock();
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::anotherDatabaseEndsThePin()
+{
+    enable(6);
+    m_vault->lock();
+    m_vault->createDatabase(QStringLiteral("Other"), Password, Vault::KdfStandard);
+    waitFor(Vault::Unlocked);
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+    m_vault->lock();
+    QVERIFY(!m_vault->quickUnlockReady());
+
+    m_vault->setDatabaseName(Name);
+    QVERIFY(!m_vault->quickUnlockReady());
+    unlock(Password);
+    m_vault->lock();
+    QVERIFY(m_vault->quickUnlockReady());
+    m_vault->setDatabaseName(QStringLiteral("Other"));
+    QVERIFY(!m_vault->quickUnlockReady());
+}
+
+void QuickUnlockTest::turningItOffEndsThePin()
+{
+    enable(6);
+    QVERIFY(m_vault->disableQuickUnlock());
+    waitForSave();
+    m_vault->lock();
+    QVERIFY(!m_vault->quickUnlockReady());
+    unlock(Password);
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+}
+
+void QuickUnlockTest::aSimplePinIsRefused()
+{
+    QVERIFY(m_vault->isAcceptablePin(Pin));
+    QVERIFY(!m_vault->isAcceptablePin(QStringLiteral("123456")));
+    QSignalSpy failed(m_vault.data(), &Vault::setPinFailed);
+    QVERIFY(m_vault->setPin(QStringLiteral("123456"), 6, Password));
+    QVERIFY(failed.wait(TimeoutMs));
+    QVERIFY(!m_vault->saving());
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+}
+
+void QuickUnlockTest::aLockWhileThePinIsChangedWaitsForIt()
+{
+    enable(6);
+    QVERIFY(m_vault->setPin(NewPin, 6, Password));
+    QVERIFY(!m_vault->disableQuickUnlock());
+    m_vault->lock();
+    waitFor(Vault::Locked);
+    QCOMPARE(m_vault->error(), Vault::NoError);
+    unlockWithPin(NewPin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::closingWhileThePinIsChangedKeepsTheFile()
+{
+    enable(6);
+    QVERIFY(m_vault->setPin(NewPin, 6, Password));
+    m_vault.reset();
+    QCOMPARE(QThreadPool::globalInstance()->activeThreadCount(), 0);
+    m_vault.reset(new Vault);
+    unlock(Password);
+    m_vault->lock();
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::aPinIsNotSetDuringASave()
+{
+    QVariantMap fields;
+    fields.insert(QStringLiteral("Title"), QStringLiteral("Added"));
+    QVERIFY(m_vault->addEntry(QString(), fields));
+    QVERIFY(!m_vault->setPin(Pin, 6, Password));
+    waitForSave();
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+}
+
+void QuickUnlockTest::theDatabaseIsUsableWhileThePinIsLoaded()
+{
+    enable(6);
+    m_vault->lock();
+    m_vault->unlock(Password);
+    waitFor(Vault::Unlocked);
+    QVERIFY(m_vault->loadingQuickUnlock());
+    QVERIFY(!m_vault->setPin(NewPin, 6, Password));
+    QVERIFY(!m_vault->disableQuickUnlock());
+    QVariantMap fields;
+    fields.insert(QStringLiteral("Title"), QStringLiteral("Added"));
+    QVERIFY(m_vault->addEntry(QString(), fields));
+    waitForSave();
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->quickUnlockHours(), 6, TimeoutMs);
+    m_vault->lock();
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::aLockWhileThePinIsLoadedKeepsThePin()
+{
+    enable(6);
+    m_vault->lock();
+    m_vault->unlockWithPin(Pin);
+    waitFor(Vault::Unlocked);
+    QVERIFY(m_vault->loadingQuickUnlock());
+    m_vault->lock();
+    QVERIFY(!m_vault->database());
+    waitFor(Vault::Locked);
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+
+    // Closing the app meanwhile is safe as well.
+    m_vault->lock();
+    m_vault->unlockWithPin(Pin);
+    waitFor(Vault::Unlocked);
+    m_vault.reset();
+}
+
+void QuickUnlockTest::thePinExpiresDuringTheUnlock()
+{
+    enable(1);
+    m_vault->lock();
+    m_vault->unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocking);
+    bootTimeOffsetSeconds = HourSeconds;
+    waitFor(Vault::Locked);
+    QVERIFY(!m_vault->quickUnlockReady());
+    unlock(Password);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::settingAPinNeedsTheMasterPassword()
+{
+    QVERIFY(m_vault->isMasterPassword(Password));
+    QVERIFY(!m_vault->isMasterPassword(QStringLiteral("wrong")));
+    QVERIFY(!m_vault->isMasterPassword(QString()));
+    QVERIFY(!m_vault->setPin(Pin, 6, QString()));
+    QVERIFY(!m_vault->setPin(Pin, 6, QStringLiteral("wrong")));
+    QVERIFY(!m_vault->saving());
+
+    // Neither does a session opened with the PIN allow another one.
+    enable(6);
+    m_vault->lock();
+    QVERIFY(!m_vault->isMasterPassword(Password));
+    unlockWithPin(Pin);
+    QVERIFY(!m_vault->setPin(NewPin, 12, Pin));
+}
+
+void QuickUnlockTest::aLongerLimitNeedsTheMasterPassword()
+{
+    enable(1);
+    m_vault->lock();
+    bootTimeOffsetSeconds = HourSeconds - 60;
+    unlockWithPin(Pin);
+    QVERIFY(!m_vault->setQuickUnlockHours(12));
+    QVERIFY(!m_vault->setQuickUnlockHours(12, QStringLiteral("wrong")));
+    QCOMPARE(m_vault->quickUnlockHours(), 1);
+
+    // With it, the limit starts again.
+    QVERIFY(m_vault->setQuickUnlockHours(12, Password));
+    waitForSave();
+    m_vault->lock();
+    bootTimeOffsetSeconds = 12 * HourSeconds;
+    QVERIFY(m_vault->quickUnlockReady());
+    bootTimeOffsetSeconds = 13 * HourSeconds;
+    QVERIFY(!m_vault->quickUnlockReady());
+}
+
+void QuickUnlockTest::anIncompletePinKeepsTheAttempt()
+{
+    enable(6);
+    m_vault->lock();
+    unlockWithPin(QStringLiteral("27182"));
+    unlockWithPin(QString());
+    QVERIFY(m_vault->quickUnlockReady());
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::aSimplePatternIsAWrongPin()
+{
+    enable(6);
+    m_vault->lock();
+    unlockWithPin(QStringLiteral("123456"));
+    QCOMPARE(m_vault->state(), Vault::Locked);
+    QCOMPARE(m_vault->error(), Vault::WrongPin);
+    QVERIFY(!m_vault->quickUnlockReady());
+}
+
+void QuickUnlockTest::aPinThatWasNotSavedOpensNothing()
+{
+    enable(6);
+    // A file in place of the backup directory keeps saves from working.
+    const QString backups = Databases::backupDirectory();
+    const QString aside = backups + QStringLiteral("-aside");
+    QVERIFY(QFile::rename(backups, aside));
+    QFile block(backups);
+    QVERIFY(block.open(QIODevice::WriteOnly));
+    QSignalSpy failed(m_vault.data(), &Vault::saveFailed);
+    QVERIFY(m_vault->setPin(NewPin, 6, Password));
+    QVERIFY(failed.wait(TimeoutMs));
+    m_vault->lock();
+    QVERIFY(!m_vault->quickUnlockReady());
+    QCOMPARE(m_vault->error(), Vault::ChangesDiscarded);
+}
+
+void QuickUnlockTest::anAddedDatabaseLosesItsPin()
+{
+    enable(6);
+    const QString copy = m_home->filePath(QStringLiteral("copy.kdbx"));
+    QVERIFY(QFile::copy(Databases::databasePath(Name), copy));
+    m_vault->lock();
+    m_vault->setSourcePath(copy);
+    m_vault->addDatabase(QStringLiteral("Added"), Password, Vault::KdfStandard);
+    waitFor(Vault::Unlocked);
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+    waitForSave();
+    m_vault->lock();
+    QVERIFY(!m_vault->quickUnlockReady());
+    unlock(Password);
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+}
+
+void QuickUnlockTest::anAddedDatabaseHasNoPinWhenTheAppClosesMeanwhile()
+{
+    enable(6);
+    const QString copy = m_home->filePath(QStringLiteral("copy.kdbx"));
+    QVERIFY(QFile::copy(Databases::databasePath(Name), copy));
+    m_vault->lock();
+    m_vault->setSourcePath(copy);
+    m_vault->addDatabase(QStringLiteral("Added"), Password, Vault::KdfStandard);
+    m_vault.reset(new Vault);
+    m_vault->setDatabaseName(QStringLiteral("Added"));
+    QCOMPARE(m_vault->databaseName(), QStringLiteral("Added"));
+    unlock(Password);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+}
+
+void QuickUnlockTest::worksWithAKeyFile()
+{
+    const QString fixtures = QStringLiteral(FIXTURES);
+    const QString password = QStringLiteral("sailvault-fixture");
+    m_vault->lock();
+    m_vault->setSourcePath(fixtures + QStringLiteral("/kdbx4-aes-aeskdf-keyfile.kdbx"));
+    m_vault->setSourceKeyFilePath(fixtures + QStringLiteral("/fixture.keyx"));
+    m_vault->addDatabase(QStringLiteral("Key file"), password, Vault::KdfStandard);
+    waitFor(Vault::Unlocked);
+    QVERIFY(!m_vault->isMasterPassword(Password));
+    QVERIFY(m_vault->setPin(Pin, 6, password));
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->quickUnlockHours(), 6, TimeoutMs);
+    waitForSave();
+    m_vault->lock();
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::aLockDuringAPinUnlockEndsThePin()
+{
+    enable(6);
+    m_vault->lock();
+    m_vault->unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocking);
+    m_vault->lock();
+    QCOMPARE(m_vault->state(), Vault::Locked);
+    QVERIFY(!m_vault->quickUnlockReady());
+}
+
+void QuickUnlockTest::deletingTheDatabaseEndsThePin()
+{
+    enable(6);
+    m_vault->lock();
+    QVERIFY(m_vault->removeDatabase(Name));
+    QVERIFY(!m_vault->quickUnlockReady());
+}
+
+QTEST_MAIN(QuickUnlockTest)
+#include "tst_quickunlock.moc"

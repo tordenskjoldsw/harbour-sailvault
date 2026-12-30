@@ -2,6 +2,7 @@
 
 #include <QFile>
 #include <QMetaObject>
+#include <QMutex>
 
 #include "corebridge.h"
 #include "databasefile.h"
@@ -11,6 +12,11 @@
 #include "wipedstack.h"
 
 namespace {
+
+// A database can be saved or merged while its quick unlock settings are
+// opened. One key derivation at a time keeps the memory they need, up to
+// 1 GiB, from adding up.
+QMutex keyDerivation;
 
 int openWith(const QByteArray &data, const QByteArray &keyFile, const QByteArray &password,
              bool hasPassword, SvDatabase **database)
@@ -90,6 +96,92 @@ void UnlockTask::run()
     deliver(m_vault, *m_cancelled, m_attempt, status, std::move(database), fileDigest(data));
 }
 
+PinUnlockTask::PinUnlockTask(Vault *vault, std::shared_ptr<std::atomic_bool> cancelled,
+                             int attempt, const QString &databasePath, CoreTicket ticket,
+                             QByteArray pin)
+    : m_vault(vault)
+    , m_cancelled(std::move(cancelled))
+    , m_attempt(attempt)
+    , m_databasePath(databasePath)
+    , m_ticket(std::move(ticket))
+    , m_pin(std::move(pin))
+{
+}
+
+PinUnlockTask::~PinUnlockTask()
+{
+    secureWipe(m_pin);
+}
+
+void PinUnlockTask::run()
+{
+    SvDatabase *opened = nullptr;
+    QByteArray data;
+    int status = readBoundedFile(m_databasePath, MaxDatabaseBytes, data);
+    if (status == SV_OK)
+        status = sv_ticket_open(m_ticket.release(), bytePointer(data),
+                                static_cast<size_t>(data.size()), bytePointer(m_pin),
+                                static_cast<size_t>(m_pin.size()), &opened);
+    CoreDatabase database(opened);
+    secureWipe(m_pin);
+    deliver(m_vault, *m_cancelled, m_attempt, status, std::move(database), fileDigest(data));
+}
+
+QuickUnlockTask::QuickUnlockTask(Vault *vault, int attempt, CoreStoredQuickUnlock stored)
+    : m_vault(vault)
+    , m_attempt(attempt)
+    , m_stored(std::move(stored))
+{
+}
+
+void QuickUnlockTask::run()
+{
+    SvQuickUnlock *opened = nullptr;
+    {
+        const QMutexLocker locker(&keyDerivation);
+        // On an error the quick unlock stays off.
+        sv_stored_quick_unlock_open(m_stored.get(), &opened);
+    }
+    // Before the result, which may let the vault lock.
+    m_stored.reset();
+    CoreQuickUnlock quickUnlock(opened);
+    if (QMetaObject::invokeMethod(m_vault, "onQuickUnlockLoaded", Qt::QueuedConnection,
+                                  Q_ARG(int, m_attempt),
+                                  Q_ARG(qulonglong,
+                                        reinterpret_cast<qulonglong>(quickUnlock.get()))))
+        quickUnlock.release();
+}
+
+PinTask::PinTask(Vault *vault, int attempt, const SvDatabase *database, QByteArray pin,
+                 uint32_t hours)
+    : m_vault(vault)
+    , m_attempt(attempt)
+    , m_database(database)
+    , m_pin(std::move(pin))
+    , m_hours(hours)
+{
+}
+
+PinTask::~PinTask()
+{
+    secureWipe(m_pin);
+}
+
+void PinTask::run()
+{
+    SvQuickUnlock *derived = nullptr;
+    const int status = sv_quick_unlock_derive(m_database, bytePointer(m_pin),
+                                              static_cast<size_t>(m_pin.size()), m_hours,
+                                              &derived);
+    CoreQuickUnlock quickUnlock(derived);
+    secureWipe(m_pin);
+    if (QMetaObject::invokeMethod(m_vault, "onPinDerived", Qt::QueuedConnection,
+                                  Q_ARG(int, m_attempt), Q_ARG(int, status),
+                                  Q_ARG(qulonglong,
+                                        reinterpret_cast<qulonglong>(quickUnlock.get()))))
+        quickUnlock.release();
+}
+
 SaveTask::SaveTask(Vault *vault, int attempt, const SvDatabase *database,
                    const QString &databasePath, const QByteArray &expectedDigest)
     : m_vault(vault)
@@ -103,7 +195,11 @@ SaveTask::SaveTask(Vault *vault, int attempt, const SvDatabase *database,
 void SaveTask::run()
 {
     CoreBytes file;
-    int status = sv_database_save(m_database, file.out());
+    int status;
+    {
+        const QMutexLocker locker(&keyDerivation);
+        status = sv_database_save(m_database, file.out());
+    }
     QByteArray digest;
     bool replacedChangedFile = false;
     if (status == SV_OK) {
@@ -194,6 +290,7 @@ MergeTask::~MergeTask()
 
 void MergeTask::run()
 {
+    const QMutexLocker locker(&keyDerivation);
     SvDatabase *opened = nullptr;
     QByteArray data;
     int status;
@@ -248,13 +345,17 @@ void AddTask::run()
     bool fromKdbx3 = false;
     if (status == SV_OK)
         status = sv_database_from_kdbx3(database.get(), &fromKdbx3);
-    CoreBytes converted;
-    if (status == SV_OK && fromKdbx3) {
+    if (status == SV_OK && fromKdbx3)
         status = sv_database_set_kdf_level(database.get(), m_kdfLevel);
-        if (status == SV_OK)
-            status = sv_database_save(database.get(), converted.out());
-    }
-    const QByteArray file = fromKdbx3 ? converted.view() : data;
+    // A PIN set elsewhere, maybe by someone else, does not count here.
+    bool hadPin = false;
+    if (status == SV_OK)
+        status = sv_database_disable_quick_unlock(database.get(), &hadPin);
+    const bool rewritten = fromKdbx3 || hadPin;
+    CoreBytes saved;
+    if (status == SV_OK && rewritten)
+        status = sv_database_save(database.get(), saved.out());
+    const QByteArray file = rewritten ? saved.view() : data;
     // Only a database the credentials open is stored, together with the key
     // file that opened it. The key file goes first: a database without it
     // could not be opened, a leftover key file is removed by the next claim.

@@ -81,6 +81,11 @@ using CoreList = std::unique_ptr<SvList, CoreFree<SvList, sv_list_free>>;
 using CoreFieldList = std::unique_ptr<SvFieldList, CoreFree<SvFieldList, sv_field_list_free>>;
 using CoreImport = std::unique_ptr<SvImport, CoreFree<SvImport, sv_import_free>>;
 using CoreDatabase = std::unique_ptr<SvDatabase, CoreFree<SvDatabase, sv_database_free>>;
+using CoreQuickUnlock
+    = std::unique_ptr<SvQuickUnlock, CoreFree<SvQuickUnlock, sv_quick_unlock_free>>;
+using CoreStoredQuickUnlock = std::unique_ptr<
+    SvStoredQuickUnlock, CoreFree<SvStoredQuickUnlock, sv_stored_quick_unlock_free>>;
+using CoreTicket = std::unique_ptr<SvTicket, CoreFree<SvTicket, sv_ticket_free>>;
 using CorePasswordReport
     = std::unique_ptr<SvPasswordReport, CoreFree<SvPasswordReport, sv_password_report_free>>;
 
