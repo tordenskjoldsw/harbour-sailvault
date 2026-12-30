@@ -105,7 +105,7 @@ Sync::Sync(Vault *vault, QObject *parent)
         if (m_waitingForSave)
             finish(ServerProblem);
     });
-    // A download that arrived during a save is merged once the vault is
+    // A download that arrived while the vault was busy is merged once it is
     // free again.
     auto resume = [this]() {
         if (!m_pendingData.isEmpty() && !m_vault->busy()) {
@@ -116,6 +116,7 @@ Sync::Sync(Vault *vault, QObject *parent)
     };
     connect(vault, &Vault::savingChanged, this, resume);
     connect(vault, &Vault::mergingChanged, this, resume);
+    connect(vault, &Vault::reportingChanged, this, resume);
 }
 
 bool Sync::configured() const

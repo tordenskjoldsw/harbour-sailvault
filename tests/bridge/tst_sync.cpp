@@ -14,7 +14,7 @@
 
 namespace {
 
-const int TimeoutMs = 120000;
+const int TimeoutMs = 30000;
 const QString Password = QStringLiteral("made-up master password");
 const QString Name = QStringLiteral("Test");
 
@@ -57,6 +57,7 @@ private slots:
     void mergesChangesOfBothSides();
     void aDownloadWaitsForAFileMerge_data();
     void aDownloadWaitsForAFileMerge();
+    void aDownloadIsMergedAfterAPasswordReport();
 
 private:
     // Another device: opens file and returns the titles of its entries;
@@ -199,6 +200,19 @@ void SyncTest::aDownloadWaitsForAFileMerge()
     const QStringList titles = openElsewhere(fakeNextcloud.file);
     QVERIFY(titles.contains(QStringLiteral("Phone")));
     QCOMPARE(titles.contains(QStringLiteral("File")), fileChanges);
+}
+
+void SyncTest::aDownloadIsMergedAfterAPasswordReport()
+{
+    fakeNextcloud.store(withEntry(fakeNextcloud.file, QStringLiteral("Computer")));
+    fakeNextcloud.holdDownloads = true;
+    m_sync->sync();
+    QTRY_VERIFY_WITH_TIMEOUT(fakeNextcloud.heldDownload, TimeoutMs);
+    QVERIFY(m_vault->startPasswordReport());
+    fakeNextcloud.releaseDownload();
+
+    QTRY_COMPARE_WITH_TIMEOUT(m_sync->state(), Sync::Idle, 20000);
+    QVERIFY(openElsewhere(localFile()).contains(QStringLiteral("Computer")));
 }
 
 int main(int argc, char *argv[])
