@@ -111,7 +111,9 @@ int Databases::claim(const QString &name)
         return StatusFileUnwritable;
     // With the ETag of the earlier database, the sync would take an older
     // copy for the newer one and overwrite the server without merging.
-    return forgetSync(name) ? SV_OK : StatusFileUnwritable;
+    if (!forgetSync(name))
+        return StatusFileUnwritable;
+    return SV_OK;
 }
 
 bool Databases::isValidName(const QString &name)
