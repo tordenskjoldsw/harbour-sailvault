@@ -120,7 +120,7 @@ pub(super) fn remove_sync_marker(entry: &mut Element) {
             "CustomData" => child.children.retain(|item| match item {
                 Node::Element(item) => item
                     .child("Key")
-                    .map_or(true, |key| *key.text() != *MARKER_KEY),
+                    .is_none_or(|key| *key.text() != *MARKER_KEY),
                 Node::Text(_) => true,
             }),
             "History" => {

@@ -20,8 +20,8 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "qml" / "pages" / "thirdparty.js"
 TARGET = "aarch64-unknown-linux-gnu"
-# The Rust toolchain of the SDK target; its standard library is linked in.
-RUST_TOOLCHAIN = "1.75"
+# As in core/Cargo.toml; its standard library is linked in.
+RUST_TOOLCHAIN = "1.95.0"
 # C sources compiled into the app: name, version, license, license files.
 ZXCVBN = ROOT / "third_party" / "zxcvbn"
 VENDORED_C = [
@@ -61,7 +61,8 @@ def chosen_license(name, expression):
 def rust_license():
     sysroot = subprocess.run(["rustc", f"+{RUST_TOOLCHAIN}", "--print", "sysroot"],
                              check=True, capture_output=True, text=True).stdout.strip()
-    return pathlib.Path(sysroot) / "share/doc/rust/LICENSE-MIT"
+    # The toolchain ships the text with cargo; Rust itself has the same one.
+    return pathlib.Path(sysroot) / "share/doc/cargo/LICENSE-MIT"
 
 
 def license_text(name, version):

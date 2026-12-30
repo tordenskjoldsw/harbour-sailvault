@@ -194,7 +194,7 @@ fn append_text(path: &[Vec<u8>], text: &str, version: &mut Option<String>, data:
 }
 
 fn decode_hex(hex: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     let mut bytes = Zeroizing::new(Vec::with_capacity(hex.len() / 2));

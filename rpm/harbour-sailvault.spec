@@ -13,8 +13,6 @@ BuildRequires:  pkgconfig(Qt5Qml)
 BuildRequires:  pkgconfig(Qt5Quick)
 BuildRequires:  pkgconfig(Qt5Network)
 BuildRequires:  desktop-file-utils
-BuildRequires:  rust
-BuildRequires:  cargo
 
 %description
 SailVault is an independent, open-source password manager for KeePass
