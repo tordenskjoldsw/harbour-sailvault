@@ -392,6 +392,7 @@ dependencies = [
  "aes",
  "argon2",
  "base64",
+ "blake2",
  "cbc",
  "chacha20",
  "flate2",

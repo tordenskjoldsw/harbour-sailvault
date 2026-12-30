@@ -6,22 +6,25 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::null_mut;
 use std::sync::mpsc::{channel, Sender};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use blake2::Blake2b512;
 use hkdf::Hkdf;
 use sailvault_core::kdbx::{
     Argon2Variant, CompositeKey, Database, KdfLevel, KdfParameters, OuterHeader,
 };
 use sailvault_core::quick_unlock::QuickUnlock;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use zeroize::Zeroizing;
 
-const PASSWORD: &[u8] = b"made-up residue password";
+/// That of the fixtures.
+const PASSWORD: &[u8] = b"sailvault-fixture";
+const AES_KDF_DATABASE: &[u8] = include_bytes!("../tests/fixtures/kdbx4-aes-aeskdf.kdbx");
 const PIN: &[u8] = b"271828";
 const WRONG_PIN: &[u8] = b"271829";
 const SETTINGS_KEY: &str = "SailVault/Local/QuickUnlock";
@@ -240,7 +243,7 @@ unsafe fn open_with_pin(
     })
 }
 
-unsafe fn set_pin_and_save(worker: &Worker, database: *mut SvDatabase) {
+unsafe fn set_pin_and_save(worker: &Worker, database: *mut SvDatabase, path: PathBuf) {
     let handle = Handle(database);
     let quick_unlock = worker.run(move || {
         let mut quick_unlock = null_mut();
@@ -267,6 +270,7 @@ unsafe fn set_pin_and_save(worker: &Worker, database: *mut SvDatabase) {
             length: 0,
         };
         assert_eq!(api::sv_database_save(handle.get(), &mut saved), SV_OK);
+        std::fs::write(&path, std::slice::from_raw_parts(saved.data, saved.length)).expect("file");
         api::sv_bytes_free(saved);
         handle.get()
     });
@@ -336,7 +340,7 @@ unsafe fn locked_process(path: &str, scenario: &str) {
         load_quick_unlock(&worker, database);
         assert_eq!(api::sv_database_quick_unlock_hours(database), 6);
         match scenario {
-            "set-pin" => set_pin_and_save(&worker, database),
+            "set-pin" => set_pin_and_save(&worker, database, saved_path(Path::new(path))),
             "sync" => open_copy(&worker, database, file.clone()),
             _ => {}
         }
@@ -367,8 +371,88 @@ unsafe fn locked_process(path: &str, scenario: &str) {
     std::io::stdin().read_line(&mut line).expect("parent");
 }
 
+/// Where the locked process puts the file it saved, for its secrets.
+fn saved_path(path: &Path) -> PathBuf {
+    path.with_extension("saved")
+}
+
+type Secrets = Vec<(&'static str, Vec<u8>)>;
+
+/// Both halves of the first hash of Argon2, a fast test for a password.
+fn argon2_start(kdf: &KdfParameters, key: &[u8]) -> Secrets {
+    let KdfParameters::Argon2 {
+        variant,
+        iterations,
+        memory_bytes,
+        parallelism,
+        version,
+        salt,
+    } = kdf
+    else {
+        return Vec::new();
+    };
+    let number = |value: usize| u32::try_from(value).expect("parameter").to_le_bytes();
+    let variant = match variant {
+        Argon2Variant::Argon2d => 0,
+        Argon2Variant::Argon2id => 2,
+    };
+    let input = [
+        &parallelism.to_le_bytes()[..],
+        &number(32),
+        &number((memory_bytes / 1024) as usize),
+        &number(*iterations as usize),
+        &version.to_le_bytes(),
+        &number(variant),
+        &number(key.len()),
+        key,
+        &number(salt.len()),
+        salt,
+        &[0; 8],
+    ]
+    .concat();
+    let start = <Blake2b512 as blake2::Digest>::digest(input);
+    vec![
+        ("start of Argon2", start[..32].to_vec()),
+        ("start of Argon2", start[32..].to_vec()),
+    ]
+}
+
+fn composite_key(secret: &[u8]) -> Vec<u8> {
+    Sha256::digest(Sha256::digest(secret)).to_vec()
+}
+
+/// The master seed, field 4 of the outer header.
+fn master_seed(file: &[u8]) -> &[u8] {
+    let mut fields = &file[12..];
+    loop {
+        let length = u32::from_le_bytes(fields[1..5].try_into().expect("length")) as usize;
+        if fields[0] == 4 {
+            return &fields[5..5 + length];
+        }
+        fields = &fields[5 + length..];
+    }
+}
+
+/// The keys of one file, which every save draws anew.
+fn file_secrets(file: &[u8]) -> Secrets {
+    let (header, _) = OuterHeader::parse(file).expect("header");
+    let key = CompositeKey::new(Some(PASSWORD), None).expect("key");
+    let transformed = header.kdf.transform(&key).expect("transformed key");
+    let seeded = [master_seed(file), &transformed[..]].concat();
+    let mut secrets = vec![
+        ("transformed key", transformed.to_vec()),
+        ("cipher key", Sha256::digest(&seeded).to_vec()),
+        (
+            "HMAC key",
+            Sha512::digest([&seeded[..], &[1]].concat()).to_vec(),
+        ),
+    ];
+    secrets.extend(argon2_start(&header.kdf, &composite_key(PASSWORD)));
+    secrets
+}
+
 /// The secrets of a database written by this program, by name.
-fn secrets(database: &Database, file: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+fn secrets(database: &Database, file: &[u8]) -> Secrets {
     let is_settings = |item: &&sailvault_core::kdbx::Element| {
         item.child("Key")
             .is_some_and(|key| *key.text() == *SETTINGS_KEY)
@@ -382,45 +466,49 @@ fn secrets(database: &Database, file: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
         .text();
     let salt = settings.split(';').nth(2).expect("salt");
     let salt = STANDARD.decode(salt).expect("salt");
-    let pin_key = KdfParameters::Argon2 {
+    let pin_kdf = KdfParameters::Argon2 {
         variant: Argon2Variant::Argon2id,
         iterations: 3,
         memory_bytes: 256 << 20,
         parallelism: 4,
         version: 0x13,
         salt: salt.clone(),
-    }
-    .transform(&CompositeKey::new(Some(PIN), None).expect("PIN"))
-    .expect("PIN key");
+    };
+    let pin = CompositeKey::new(Some(PIN), None).expect("PIN");
+    let pin_key = pin_kdf.transform(&pin).expect("PIN key");
     let password_hash = Sha256::digest(PASSWORD);
-    let composite = Sha256::digest(password_hash);
+    let composite = composite_key(PASSWORD);
     let (header, _) = OuterHeader::parse(file).expect("header");
     let key = CompositeKey::new(Some(PASSWORD), None).expect("key");
-    let transformed = header.kdf.transform(&key).expect("transformed key");
     let mut seal_kdf = header.kdf.clone();
-    if let KdfParameters::Argon2 { salt: seed, .. } = &mut seal_kdf {
-        seed.clone_from(&salt);
+    match &mut seal_kdf {
+        KdfParameters::Argon2 { salt: seed, .. } => seed.clone_from(&salt),
+        KdfParameters::AesKdf { seed, .. } => seed.copy_from_slice(&salt),
     }
     let seal_input = seal_kdf.transform(&key).expect("transformed key");
     let (extracted, hkdf) = Hkdf::<Sha256>::extract(None, seal_input.as_ref());
     let mut seal = [0u8; 64];
     hkdf.expand(b"SailVault quick unlock 1", &mut seal)
         .expect("seal");
-    vec![
-        ("composite key", composite.to_vec()),
+    let mut secrets = vec![
+        ("composite key", composite.clone()),
         ("password hash", password_hash.to_vec()),
         ("PIN key", pin_key.to_vec()),
         (
             "PIN key (base64)",
             STANDARD.encode(pin_key.as_ref()).as_bytes()[..40].to_vec(),
         ),
-        ("transformed key", transformed.to_vec()),
         ("transformed key of the seal", seal_input.to_vec()),
         ("seal key", seal[..32].to_vec()),
         ("seal MAC key", seal[32..].to_vec()),
         ("seal key before expansion", extracted.to_vec()),
         ("PIN hash", Sha256::digest(PIN).to_vec()),
-    ]
+        ("composite key of the PIN", composite_key(PIN)),
+    ];
+    secrets.extend(file_secrets(file));
+    secrets.extend(argon2_start(&pin_kdf, &composite_key(PIN)));
+    secrets.extend(argon2_start(&seal_kdf, &composite));
+    secrets
 }
 
 /// Every writable mapping of the process, apart from pages that cannot be
@@ -483,10 +571,18 @@ fn search(path: &Path, scenario: &str, secrets: &[(&str, Vec<u8>)]) -> Vec<Strin
         .expect("process");
     let mut input = process.stdin.take().expect("stdin");
     let mut output = BufReader::new(process.stdout.take().expect("stdout")).lines();
+    input.write_all(PASSWORD).expect("process");
+    let ticket = ticket_parts(&output.next().expect("locked").expect("locked"));
+    let mut secrets = secrets.to_vec();
+    if scenario == "set-pin" {
+        secrets.extend(file_secrets(
+            &std::fs::read(saved_path(path)).expect("file"),
+        ));
+    }
     let mut found = Vec::new();
     let mut look = |memory: &[Vec<u8>], ticket: &[Vec<u8>], ended: bool| {
         let state = if ended { "ticket ended" } else { "locked" };
-        for (name, bytes) in secrets {
+        for (name, bytes) in &secrets {
             if holds(memory, bytes) {
                 found.push(format!("{scenario}, {state}: {name}"));
             }
@@ -498,8 +594,6 @@ fn search(path: &Path, scenario: &str, secrets: &[(&str, Vec<u8>)]) -> Vec<Strin
         }
     };
 
-    input.write_all(PASSWORD).expect("process");
-    let ticket = ticket_parts(&output.next().expect("locked").expect("locked"));
     look(
         &memory(process.id()),
         &ticket,
@@ -513,12 +607,12 @@ fn search(path: &Path, scenario: &str, secrets: &[(&str, Vec<u8>)]) -> Vec<Strin
     found
 }
 
-fn search_all() -> bool {
-    let directory = std::env::temp_dir().join(format!("sailvault-residue-{}", std::process::id()));
+/// Runs every scenario on `database`; true when something was found.
+fn search_with(kdf: &str, mut database: Database) -> bool {
+    let directory =
+        std::env::temp_dir().join(format!("sailvault-residue-{}-{kdf}", std::process::id()));
     std::fs::create_dir(&directory).expect("directory");
     let path = directory.join("residue.kdbx");
-    let key = CompositeKey::new(Some(PASSWORD), None).expect("key");
-    let mut database = Database::create(key, "Residue", KdfLevel::Standard, 0).expect("database");
     QuickUnlock::derive(&database, PIN, 6)
         .and_then(|quick_unlock| quick_unlock.store(&mut database))
         .expect("PIN is set");
@@ -529,15 +623,23 @@ fn search_all() -> bool {
     let mut any = false;
     for scenario in SCENARIOS {
         let found = search(&path, scenario, &secrets);
-        println!(
-            "{}  {scenario}",
-            if found.is_empty() { "ok  " } else { "FAIL" }
-        );
+        let result = if found.is_empty() { "ok  " } else { "FAIL" };
+        println!("{result}  {kdf}, {scenario}");
         for leftover in &found {
-            println!("      {leftover}");
+            println!("      {kdf}, {leftover}");
         }
         any |= !found.is_empty();
     }
     std::fs::remove_dir_all(&directory).expect("directory");
     any
+}
+
+/// With both kinds of KDF at the same time.
+fn search_all() -> bool {
+    let key = || CompositeKey::new(Some(PASSWORD), None).expect("key");
+    let argon2 = Database::create(key(), "Residue", KdfLevel::Standard, 0).expect("database");
+    let aes_kdf = Database::open(AES_KDF_DATABASE, key()).expect("fixture");
+    let aes_kdf = std::thread::spawn(|| search_with("AES-KDF", aes_kdf));
+    let found = search_with("Argon2", argon2);
+    aes_kdf.join().expect("search") || found
 }
