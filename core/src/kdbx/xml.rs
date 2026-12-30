@@ -237,10 +237,13 @@ fn element(start: &BytesStart<'_>) -> Result<Element> {
         let key = std::str::from_utf8(attribute.key.as_ref())
             .map_err(|_| KdbxError::InvalidXml("attribute name"))?
             .to_owned();
+        // Without the characters the writer cannot represent, as in text.
         let value = attribute
             .normalized_value(XmlVersion::Implicit1_0)
             .map_err(|_| KdbxError::InvalidXml("attribute value"))?
-            .into_owned();
+            .chars()
+            .filter(|&character| is_xml10_char(character))
+            .collect();
         attributes.push((key, value));
     }
     Ok(Element {
@@ -599,8 +602,10 @@ mod tests {
         assert!(!written.contains(&b'\r'));
         assert!(parse(&written, &mut stream()).unwrap() == root);
 
-        let parsed = parse(b"<KeePassFile>a&#1;b&#13;c</KeePassFile>", &mut stream()).unwrap();
+        let xml = b"<KeePassFile a=\"x&#1;y\">a&#1;b&#13;c</KeePassFile>";
+        let parsed = parse(xml, &mut stream()).unwrap();
         assert_eq!(*parsed.text(), "ab\rc");
+        assert_eq!(parsed.attribute("a"), Some("xy"));
     }
 
     #[test]
