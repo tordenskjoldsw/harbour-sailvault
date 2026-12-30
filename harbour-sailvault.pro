@@ -83,6 +83,8 @@ DISTFILES += \
     qml/harbour-sailvault.qml \
     qml/components/Paragraph.qml \
     qml/components/PasswordInput.qml \
+    qml/components/MasterPasswordInput.qml \
+    qml/components/PinInput.qml \
     qml/components/ProtectionComboBox.qml \
     qml/components/StrengthIndicator.qml \
     qml/components/SyncText.qml \
@@ -90,6 +92,7 @@ DISTFILES += \
     qml/cover/CoverPage.qml \
     qml/pages/AddedPage.qml \
     qml/pages/CertificateDialog.qml \
+    qml/pages/ConfirmPasswordDialog.qml \
     qml/pages/DatabasesPage.qml \
     qml/pages/EntryListPage.qml \
     qml/pages/GroupDialog.qml \
@@ -102,6 +105,8 @@ DISTFILES += \
     qml/pages/MovePage.qml \
     qml/pages/NewDatabaseDialog.qml \
     qml/pages/PasswordReportPage.qml \
+    qml/pages/PinDialog.qml \
+    qml/pages/QuickUnlockPage.qml \
     qml/pages/SaveCopyDialog.qml \
     qml/pages/AboutPage.qml \
     qml/pages/SettingsPage.qml \

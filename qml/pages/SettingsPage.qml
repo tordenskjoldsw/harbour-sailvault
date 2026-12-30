@@ -113,6 +113,21 @@ Page {
             }
 
             BackgroundItem {
+                id: quickUnlockItem
+
+                height: Theme.itemSizeMedium
+                onClicked: pageStack.push(Qt.resolvedUrl("QuickUnlockPage.qml"))
+
+                TwoLineLabel {
+                    anchors.fill: parent
+                    highlighted: quickUnlockItem.highlighted
+                    title: qsTr("Quick unlock")
+                    description: vault.loadingQuickUnlock ? qsTr("Loading")
+                               : vault.quickUnlockHours > 0 ? qsTr("With a PIN") : qsTr("Off")
+                }
+            }
+
+            BackgroundItem {
                 id: mergeItem
 
                 height: Theme.itemSizeMedium

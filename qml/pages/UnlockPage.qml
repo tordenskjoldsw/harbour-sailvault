@@ -19,7 +19,13 @@ Page {
     readonly property bool hasDatabase: adding || storedNames.length > 0
     readonly property bool canUnlock: adding ? databases.isValidName(addName) && !addNameTaken
                                              : vault.databaseName.length > 0
+    property bool passwordChosen
+    readonly property bool withPin: vault.quickUnlockReady && !adding && !passwordChosen
+    // The PIN has one attempt, which a slip should not use up. Only the
+    // length counts: a stricter check looks as if it knew the PIN.
+    readonly property bool pinComplete: pinField.text.length >= 6
     readonly property bool passwordError: vault.error === Vault.WrongCredentials
+                                          || vault.error === Vault.WrongPin
     readonly property bool keyFileError: adding && vault.error === Vault.InvalidKeyFile
     readonly property bool databaseError: vault.error !== Vault.NoError && !passwordError
                                           && !keyFileError
@@ -42,6 +48,7 @@ Page {
     function errorText(error) {
         switch (error) {
         case Vault.WrongCredentials: return qsTr("Wrong password or key file")
+        case Vault.WrongPin: return qsTr("Wrong PIN, enter the master password")
         case Vault.InvalidKeyFile: return qsTr("The key file is not valid")
         case Vault.NotKdbx: return qsTr("This file is not a KeePass database")
         case Vault.UnsupportedFormat: return qsTr("This database uses an unsupported format")
@@ -66,11 +73,14 @@ Page {
     function unlock() {
         if (!canUnlock || unlocking)
             return
-        if (adding)
+        if (withPin)
+            vault.unlockWithPin(pinField.text)
+        else if (adding)
             vault.addDatabase(addName, passwordField.text, kdfBox.kdfLevel)
         else
             vault.unlock(passwordField.text)
         passwordField.text = ""
+        pinField.text = ""
     }
 
     allowedOrientations: Orientation.All
@@ -78,6 +88,8 @@ Page {
     // Swiping back from the entry list leaves the database, so it locks
     // instead of staying open behind a page that looks locked.
     onStatusChanged: {
+        if (status === PageStatus.Inactive)
+            pinField.text = ""
         if (status === PageStatus.Active) {
             if (vault.state === Vault.Unlocked)
                 vault.lock()
@@ -98,6 +110,7 @@ Page {
             if (vault.state !== Vault.Unlocking)
                 page.creating = false
             if (vault.state === Vault.Unlocked) {
+                page.passwordChosen = false
                 if (vault.addedOriginals.length > 0)
                     pageStack.push(Qt.resolvedUrl("AddedPage.qml"))
                 else
@@ -219,10 +232,20 @@ Page {
                 onClicked: pageStack.push(keyFilePicker)
             }
 
+            PinInput {
+                id: pinField
+
+                visible: page.withPin
+                label: qsTr("PIN")
+                errorText: text.length === 0 || page.pinComplete ? "" : qsTr("At least 6 digits")
+                EnterKey.enabled: page.pinComplete
+                EnterKey.onClicked: page.unlock()
+            }
+
             PasswordInput {
                 id: passwordField
 
-                visible: page.hasDatabase
+                visible: page.hasDatabase && !page.withPin
                 label: qsTr("Master password")
                 errorText: page.passwordError ? page.errorText(vault.error) : ""
                 EnterKey.enabled: page.canUnlock
@@ -237,8 +260,19 @@ Page {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: page.hasDatabase
                 text: page.adding ? qsTr("Add and unlock") : qsTr("Unlock")
-                enabled: page.canUnlock
+                enabled: page.canUnlock && (!page.withPin || page.pinComplete)
                 onClicked: page.unlock()
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: page.withPin
+                text: qsTr("Use master password")
+                onClicked: {
+                    pinField.text = ""
+                    page.passwordChosen = true
+                    passwordField.forceActiveFocus()
+                }
             }
 
             Button {
