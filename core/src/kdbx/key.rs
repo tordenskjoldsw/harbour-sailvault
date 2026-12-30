@@ -101,8 +101,10 @@ fn xml_key_file(content: &[u8]) -> Result<Option<Zeroizing<[u8; KEY_LENGTH]>>> {
                     root_seen = true;
                 }
                 if path.len() == 2 && path[1] == b"Key" && name == b"Data" {
-                    hash = element
-                        .attributes()
+                    // The duplicate check compares every pair of attributes.
+                    let mut attributes = element.attributes();
+                    attributes.with_checks(false);
+                    hash = attributes
                         .flatten()
                         .find(|attribute| attribute.key.local_name().as_ref() == b"Hash")
                         .and_then(|attribute| attribute.unescape_value().ok())
@@ -172,14 +174,17 @@ fn xml_key_file(content: &[u8]) -> Result<Option<Zeroizing<[u8; KEY_LENGTH]>>> {
 }
 
 fn append_text(path: &[Vec<u8>], text: &str, version: &mut Option<String>, data: &mut String) {
-    match path
-        .iter()
-        .map(Vec::as_slice)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        [b"KeyFile", b"Meta", b"Version"] => version.get_or_insert_with(String::new).push_str(text),
-        [b"KeyFile", b"Key", b"Data"] => data.extend(text.chars().filter(|c| !c.is_whitespace())),
+    // Runs for every piece of text, so it must not walk a deep path.
+    let [root, section, item] = path else {
+        return;
+    };
+    match (root.as_slice(), section.as_slice(), item.as_slice()) {
+        (b"KeyFile", b"Meta", b"Version") => {
+            version.get_or_insert_with(String::new).push_str(text);
+        }
+        (b"KeyFile", b"Key", b"Data") => {
+            data.extend(text.chars().filter(|c| !c.is_whitespace()));
+        }
         _ => {}
     }
 }
@@ -266,6 +271,19 @@ mod tests {
             STANDARD.encode(raw).replace('=', "&#61;")
         );
         assert_eq!(key(xml.as_bytes()), raw);
+    }
+
+    #[test]
+    fn crafted_xml_key_files_take_linear_time() {
+        // Work that grows with the square of these sizes takes far longer.
+        let deep = format!("<KeyFile>{}{}", "<a>".repeat(60_000), "&lt;".repeat(60_000));
+        let attributes: String = (0..60_000).map(|index| format!(" a{index}=\"\"")).collect();
+        let wide = format!("<KeyFile><Key><Data{attributes}>AAAA</Data></Key></KeyFile>");
+        for file in [deep, wide] {
+            let start = std::time::Instant::now();
+            let _ = key_file_key(file.as_bytes());
+            assert!(start.elapsed().as_secs() < 3);
+        }
     }
 
     #[test]
