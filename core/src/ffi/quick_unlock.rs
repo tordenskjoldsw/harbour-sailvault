@@ -132,8 +132,10 @@ pub unsafe extern "C" fn sv_stored_quick_unlock_free(stored: *mut SvStoredQuickU
     }
 }
 
-/// Opens stored settings; `SV_NOT_FOUND` when they do not count here. Runs
-/// the KDF: call it off the UI thread.
+/// Opens stored settings; `SV_NOT_FOUND` when they do not count here. The
+/// caller then removes them with `sv_database_disable_quick_unlock`: sealed
+/// with an earlier password or KDF, they may be a faster test for a guessed
+/// password than the file. Runs the KDF: call it off the UI thread.
 ///
 /// # Safety
 ///
@@ -290,13 +292,13 @@ pub unsafe extern "C" fn sv_ticket_issue(
     let Some(quick_unlock) = &database.quick_unlock else {
         return SV_NOT_FOUND;
     };
-    match wiping_the_stack(|| Ticket::issue(&database.database, quick_unlock)) {
+    wiping_the_stack(|| match Ticket::issue(&database.database, quick_unlock) {
         Ok(ticket) => {
             *out = Box::into_raw(Box::new(SvTicket(ticket)));
             SV_OK
         }
         Err(error) => status(error),
-    }
+    })
 }
 
 /// Opens the database file with the PIN and consumes the ticket, whether

@@ -173,7 +173,9 @@ void sv_quick_unlock_free(SvQuickUnlock *quick_unlock);
 int32_t sv_database_stored_quick_unlock(const SvDatabase *database, SvStoredQuickUnlock **out);
 void sv_stored_quick_unlock_free(SvStoredQuickUnlock *stored);
 /* Runs the KDF; call off the UI thread. SV_NOT_FOUND when the settings do
- * not count here. */
+ * not count here; then remove them with sv_database_disable_quick_unlock:
+ * sealed with an earlier password or KDF, they may be a faster test for a
+ * guessed password than the file. */
 int32_t sv_stored_quick_unlock_open(const SvStoredQuickUnlock *stored, SvQuickUnlock **out);
 /* Always consumes quick_unlock; the database itself does not change. */
 int32_t sv_database_use_quick_unlock(SvDatabase *database, SvQuickUnlock *quick_unlock);

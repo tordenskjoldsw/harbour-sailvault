@@ -9,6 +9,18 @@ Page {
     readonly property bool idle: !vault.saving && !vault.merging
                                  && !vault.loadingQuickUnlock
                                  && !vault.reporting
+    property bool turningOff
+
+    function turnOff() {
+        turningOff = vault.disableQuickUnlock()
+        if (!turningOff)
+            showStillOn()
+    }
+
+    function showStillOn() {
+        Notices.show(qsTr("This is not saved yet. Until it is, the PIN applies again after the next unlock with the master password."),
+                     Notice.Long)
+    }
 
     function choosePin() {
         var dialog = pageStack.push(Qt.resolvedUrl("PinDialog.qml"))
@@ -56,6 +68,12 @@ Page {
         target: vault
         onQuickUnlockChanged: page.showLimit()
         onSetPinFailed: page.showPinFailed()
+        onSaved: page.turningOff = false
+        onSaveFailed: {
+            if (page.turningOff)
+                page.showStillOn()
+            page.turningOff = false
+        }
     }
 
     SilicaFlickable {
@@ -80,7 +98,7 @@ Page {
                 description: qsTr("Reopens this database after it locked. A wrong PIN, the time limit or closing the app asks for the master password.")
                 onClicked: {
                     if (page.pinSet)
-                        vault.disableQuickUnlock()
+                        page.turnOff()
                     else
                         page.choosePin()
                 }

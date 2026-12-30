@@ -50,6 +50,8 @@ class Vault : public QObject
     Q_PROPERTY(int quickUnlockHours READ quickUnlockHours NOTIFY quickUnlockChanged)
     // The settings are still being read after an unlock.
     Q_PROPERTY(bool loadingQuickUnlock READ loadingQuickUnlock NOTIFY quickUnlockChanged)
+    // A requested lock waits for a running task.
+    Q_PROPERTY(bool locking READ locking NOTIFY lockingChanged)
     Q_PROPERTY(int clipboardClearSeconds READ clipboardClearSeconds CONSTANT)
 
 public:
@@ -120,6 +122,7 @@ public:
     bool quickUnlockReady() const;
     int quickUnlockHours() const;
     bool loadingQuickUnlock() const;
+    bool locking() const;
 
     // Null when locked, when a lock deadline has passed or while a requested
     // lock waits for a save.
@@ -246,6 +249,7 @@ signals:
     void quickUnlockReadyChanged();
     void quickUnlockChanged();
     void setPinFailed();
+    void lockingChanged();
     void lockedAutomatically();
     // The entries or groups changed; lists reload.
     void contentChanged();
@@ -275,7 +279,7 @@ signals:
 
 private slots:
     void onUnlockFinished(int attempt, int status, qulonglong handle, const QByteArray &digest);
-    void onQuickUnlockLoaded(int attempt, qulonglong handle);
+    void onQuickUnlockLoaded(int attempt, int status, qulonglong handle);
     void onPinDerived(int attempt, int status, qulonglong handle);
     void onSaveFinished(int attempt, int status, const QByteArray &digest,
                         bool replacedChangedFile);
@@ -291,14 +295,18 @@ private:
     bool change(const Edit &edit);
     MoveResult move(const Edit &edit);
     QString readField(const QString &entryId, const QString &key, int version) const;
+    enum class UnlockWith { MasterPassword, Pin };
     // Enters Unlocking for a task that opens the database name, copied from
     // sources when it adds one; returns the task's attempt.
-    int startUnlocking(const QString &name, const QStringList &sources = QStringList());
+    int startUnlocking(const QString &name, UnlockWith secret,
+                       const QStringList &sources = QStringList());
     // Keeps what the PIN needs to reopen the database that is about to lock.
     void holdTicket();
     // Opens the stored settings in the background: it takes as long as the
     // unlock itself.
     void loadQuickUnlock();
+    // Applies the opened settings once no task reads the database.
+    void finishLoadingQuickUnlock();
     bool lockHasToWait() const;
     // The part of a save that runs once saving is set.
     void startSaveTask();
@@ -316,8 +324,9 @@ private:
     void setMerging(bool merging);
     void setReporting(bool reporting);
     void startMerge(const QString &path, MergeTask *task);
-    // Runs a lock requested while busy.
-    void resumePendingLock();
+    // Runs what had to wait for a task: the opened quick unlock settings,
+    // then a requested lock.
+    void resumePending();
     void reportSyncMerge(int status, bool changed);
     void reportFileMerge(int status, const SvMergeChanges &changes);
     void setDirty(bool dirty);
@@ -339,6 +348,7 @@ private:
     // A lock requested during a save waits for it.
     enum class PendingLock { None, Manual, Automatic };
     PendingLock m_pendingLock = PendingLock::None;
+    void setPendingLock(PendingLock pending);
     // SHA-256 of the file as it was unlocked or last saved.
     QByteArray m_fileDigest;
     QString m_databaseName;
@@ -346,11 +356,19 @@ private:
     QString m_unlockingName;
     QStringList m_unlockingSources;
     bool m_unlockingWithPin = false;
-    // When the master password last opened the database, on CLOCK_BOOTTIME.
+    // When the master password was last entered, on CLOCK_BOOTTIME.
     long long m_passwordEnteredMs = 0;
     // Of the last ticket; an unlock with it has to finish by then.
     long long m_pinDeadlineMs = 0;
     bool m_loadingQuickUnlock = false;
+    // The result of the loading while it waits for a task.
+    struct LoadedQuickUnlock
+    {
+        int attempt;
+        int status;
+        CoreQuickUnlock quickUnlock;
+    };
+    std::unique_ptr<LoadedQuickUnlock> m_loadedQuickUnlock;
     QStringList m_addedOriginals;
     QString m_sourcePath;
     bool m_sourceFromKdbx3 = false;

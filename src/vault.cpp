@@ -320,7 +320,7 @@ void Vault::unlock(const QString &password)
         return;
     const QString keyFile = Databases::hasKeyFile(m_databaseName)
         ? Databases::keyFilePath(m_databaseName) : QString();
-    const int attempt = startUnlocking(m_databaseName);
+    const int attempt = startUnlocking(m_databaseName, UnlockWith::MasterPassword);
     // The task owns the only copy of the password bytes and wipes it.
     QThreadPool::globalInstance()->start(new UnlockTask(this, m_unlockCancelled, attempt,
                                                         Databases::databasePath(m_databaseName),
@@ -342,6 +342,11 @@ bool Vault::loadingQuickUnlock() const
     return m_loadingQuickUnlock;
 }
 
+bool Vault::locking() const
+{
+    return m_pendingLock != PendingLock::None;
+}
+
 bool Vault::isAcceptablePin(const QString &pin) const
 {
     QByteArray bytes = pin.toUtf8();
@@ -359,8 +364,7 @@ void Vault::unlockWithPin(const QString &pin)
     CoreTicket ticket = m_quickUnlock.take();
     if (!ticket)
         return;
-    const int attempt = startUnlocking(m_databaseName);
-    m_unlockingWithPin = true;
+    const int attempt = startUnlocking(m_databaseName, UnlockWith::Pin);
     QThreadPool::globalInstance()->start(
         new PinUnlockTask(this, m_unlockCancelled, attempt,
                           Databases::databasePath(m_databaseName), std::move(ticket),
@@ -412,7 +416,7 @@ void Vault::onPinDerived(int attempt, int status, qulonglong handle)
         emit setPinFailed();
     }
     setSaving(false);
-    resumePendingLock();
+    resumePending();
 }
 
 bool Vault::setQuickUnlockHours(int hours, const QString &masterPassword)
@@ -447,14 +451,31 @@ void Vault::loadQuickUnlock()
         new QuickUnlockTask(this, m_attempt, CoreStoredQuickUnlock(stored)));
 }
 
-void Vault::onQuickUnlockLoaded(int attempt, qulonglong handle)
+void Vault::onQuickUnlockLoaded(int attempt, int status, qulonglong handle)
 {
-    CoreQuickUnlock quickUnlock(reinterpret_cast<SvQuickUnlock *>(handle));
-    if (attempt == m_attempt && m_database && quickUnlock)
-        sv_database_use_quick_unlock(m_database.get(), quickUnlock.release());
+    m_loadedQuickUnlock.reset(new LoadedQuickUnlock{
+        attempt, status, CoreQuickUnlock(reinterpret_cast<SvQuickUnlock *>(handle))});
+    resumePending();
+}
+
+void Vault::finishLoadingQuickUnlock()
+{
+    if (!m_loadedQuickUnlock || busy())
+        return;
+    const std::unique_ptr<LoadedQuickUnlock> loaded = std::move(m_loadedQuickUnlock);
     m_loadingQuickUnlock = false;
+    if (loaded->attempt == m_attempt && m_database) {
+        bool removed = false;
+        if (loaded->status == SV_OK)
+            sv_database_use_quick_unlock(m_database.get(), loaded->quickUnlock.release());
+        else if (loaded->status == SV_NOT_FOUND)
+            // Sealed with an earlier password or key derivation, which may
+            // be easier to guess against than the file's.
+            sv_database_disable_quick_unlock(m_database.get(), &removed);
+        if (removed)
+            commitChange();
+    }
     emit quickUnlockChanged();
-    resumePendingLock();
 }
 
 void Vault::holdTicket()
@@ -477,7 +498,7 @@ void Vault::addDatabase(const QString &name, const QString &password, int kdfLev
     QStringList sources(m_sourcePath);
     if (!m_sourceKeyFilePath.isEmpty())
         sources.append(m_sourceKeyFilePath);
-    const int attempt = startUnlocking(name, sources);
+    const int attempt = startUnlocking(name, UnlockWith::MasterPassword, sources);
     QThreadPool::globalInstance()->start(new AddTask(this, m_unlockCancelled, attempt, m_sourcePath,
                                                      m_sourceKeyFilePath, name, password.toUtf8(),
                                                      static_cast<uint32_t>(kdfLevel)));
@@ -488,17 +509,20 @@ void Vault::createDatabase(const QString &name, const QString &password, int kdf
     if (m_state != Locked || !Databases::isValidName(name) || password.isEmpty()
         || !isKdfLevel(kdfLevel))
         return;
-    const int attempt = startUnlocking(name);
+    const int attempt = startUnlocking(name, UnlockWith::MasterPassword);
     QThreadPool::globalInstance()->start(new CreateTask(this, m_unlockCancelled, attempt, name,
                                                         password.toUtf8(),
                                                         static_cast<uint32_t>(kdfLevel)));
 }
 
-int Vault::startUnlocking(const QString &name, const QStringList &sources)
+int Vault::startUnlocking(const QString &name, UnlockWith secret, const QStringList &sources)
 {
     m_unlockingName = name;
     m_unlockingSources = sources;
-    m_unlockingWithPin = false;
+    m_unlockingWithPin = secret == UnlockWith::Pin;
+    // Not when the unlock is done: the phone may sleep during it.
+    if (!m_unlockingWithPin)
+        m_passwordEnteredMs = bootTimeMs();
     m_quickUnlock.clear();
     setError(NoError);
     setState(Unlocking);
@@ -516,9 +540,7 @@ void Vault::onUnlockFinished(int attempt, int status, qulonglong handle, const Q
         setState(Locked);
         return;
     }
-    if (!m_unlockingWithPin) {
-        m_passwordEnteredMs = bootTimeMs();
-    } else if (bootTimeMs() >= m_pinDeadlineMs) {
+    if (m_unlockingWithPin && bootTimeMs() >= m_pinDeadlineMs) {
         // The phone may have slept during the unlock.
         setState(Locked);
         return;
@@ -545,10 +567,11 @@ void Vault::lock()
     m_clipboard.clear();
     if (lockHasToWait()) {
         // The task still reads the handle, or loads what the PIN needs
-        // after this lock; its result handler locks. A report gives way to the lock at its next entry.
+        // after this lock; its result handler locks. A report gives way to
+        // the lock at its next entry.
         cancelPasswordReport();
         if (m_pendingLock == PendingLock::None)
-            m_pendingLock = PendingLock::Manual;
+            setPendingLock(PendingLock::Manual);
         return;
     }
     ++m_attempt;
@@ -588,7 +611,7 @@ void Vault::lockAutomatically()
         return;
     if (lockHasToWait()) {
         cancelPasswordReport();
-        m_pendingLock = PendingLock::Automatic;
+        setPendingLock(PendingLock::Automatic);
         return;
     }
     lock();
@@ -906,7 +929,7 @@ void Vault::onSaveFinished(int attempt, int status, const QByteArray &digest,
     // After the result is applied: the end of a save lets a pending import
     // merge, which starts the next save against the new digest.
     setSaving(false);
-    resumePendingLock();
+    resumePending();
 }
 
 void Vault::mergeFile(const QString &path)
@@ -1008,7 +1031,7 @@ void Vault::onMergeOpened(int attempt, int status, qulonglong handle)
             reportFileMerge(status, changes);
     }
     emit mergingChanged();
-    resumePendingLock();
+    resumePending();
 }
 
 void Vault::reportSyncMerge(int status, bool changed)
@@ -1084,7 +1107,7 @@ void Vault::onReportFinished(int attempt, int status, qulonglong handle)
             emit passwordReportFailed();
         }
     }
-    resumePendingLock();
+    resumePending();
 }
 
 bool Vault::removeMergedFile()
@@ -1094,13 +1117,23 @@ bool Vault::removeMergedFile()
     return removed;
 }
 
-void Vault::resumePendingLock()
+void Vault::setPendingLock(PendingLock pending)
 {
-    // A save the merge started handles the lock when it finishes.
+    if (m_pendingLock == pending)
+        return;
+    m_pendingLock = pending;
+    emit lockingChanged();
+}
+
+void Vault::resumePending()
+{
+    finishLoadingQuickUnlock();
+    // A save that a merge or the loading started handles the lock when it
+    // finishes.
     if (lockHasToWait())
         return;
     const PendingLock pending = m_pendingLock;
-    m_pendingLock = PendingLock::None;
+    setPendingLock(PendingLock::None);
     switch (pending) {
     case PendingLock::Automatic:
         lockAutomatically();

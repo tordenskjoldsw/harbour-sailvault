@@ -3,7 +3,7 @@
 # without a device: bridge-tests, the real Vault with the host build of the
 # Rust core and the real strength estimator, quick-unlock-tests, reopening
 # with a PIN, and sync-tests, the real Sync against a Nextcloud in memory.
-# Needs cargo and Qt 5 with qmake.
+# Needs cargo, Qt 5 with qmake and keepassxc-cli.
 #
 # Usage: tools/run-bridge-tests.sh                               # all tests
 #        tools/run-bridge-tests.sh sync-tests [QtTest arguments] # one of them

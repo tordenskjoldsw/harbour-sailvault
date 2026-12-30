@@ -8,7 +8,9 @@ Page {
     id: page
 
     readonly property bool isUnlockPage: true
-    readonly property bool unlocking: vault.state === Vault.Unlocking
+    // Also while a lock waits for a task: a password entered then would be
+    // lost.
+    readonly property bool busy: vault.state === Vault.Unlocking || vault.locking
     property bool creating
     // A file from outside the app is unlocked and stored, instead of a
     // stored database.
@@ -71,7 +73,7 @@ Page {
     }
 
     function unlock() {
-        if (!canUnlock || unlocking)
+        if (!canUnlock || busy)
             return
         if (withPin)
             vault.unlockWithPin(pinField.text)
@@ -140,7 +142,7 @@ Page {
         contentHeight: column.height + Theme.paddingLarge
 
         PullDownMenu {
-            visible: !page.unlocking
+            visible: !page.busy
 
             MenuItem {
                 text: qsTr("About")
@@ -171,7 +173,7 @@ Page {
 
             width: parent.width
             spacing: Theme.paddingMedium
-            enabled: !page.unlocking
+            enabled: !page.busy
 
             PageHeader {
                 title: "SailVault"
@@ -300,8 +302,9 @@ Page {
     }
 
     BusyLabel {
-        running: page.unlocking
-        text: page.creating ? qsTr("Creating database")
+        running: page.busy
+        text: vault.locking ? qsTr("Locking")
+                            : page.creating ? qsTr("Creating database")
                             : page.adding ? qsTr("Adding database") : qsTr("Unlocking")
     }
 }

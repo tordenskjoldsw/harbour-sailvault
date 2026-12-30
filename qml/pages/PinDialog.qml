@@ -58,7 +58,7 @@ Dialog {
             Paragraph {
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.secondaryHighlightColor
-                text: qsTr("Do not use the code that unlocks your phone.")
+                text: qsTr("Choose a PIN you use nowhere else, and not the code that unlocks your phone. It is stored in the database in a form from which anyone with a copy and its master password can find it out.")
             }
         }
     }

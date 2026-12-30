@@ -137,16 +137,16 @@ QuickUnlockTask::QuickUnlockTask(Vault *vault, int attempt, CoreStoredQuickUnloc
 void QuickUnlockTask::run()
 {
     SvQuickUnlock *opened = nullptr;
+    int status;
     {
         const QMutexLocker locker(&keyDerivation);
-        // On an error the quick unlock stays off.
-        sv_stored_quick_unlock_open(m_stored.get(), &opened);
+        status = sv_stored_quick_unlock_open(m_stored.get(), &opened);
     }
     // Before the result, which may let the vault lock.
     m_stored.reset();
     CoreQuickUnlock quickUnlock(opened);
     if (QMetaObject::invokeMethod(m_vault, "onQuickUnlockLoaded", Qt::QueuedConnection,
-                                  Q_ARG(int, m_attempt),
+                                  Q_ARG(int, m_attempt), Q_ARG(int, status),
                                   Q_ARG(qulonglong,
                                         reinterpret_cast<qulonglong>(quickUnlock.get()))))
         quickUnlock.release();
