@@ -64,6 +64,8 @@ private slots:
     void aDownloadWaitsForAFileMerge_data();
     void aDownloadWaitsForAFileMerge();
     void aDownloadIsMergedAfterAPasswordReport();
+    void aNewPathKeepsAConfirmation();
+    void aNewPathConfirmsNothing();
 
 private:
     // Another device: opens file and returns the titles of its entries;
@@ -342,6 +344,31 @@ void SyncTest::aDownloadIsMergedAfterAPasswordReport()
 
     QTRY_COMPARE_WITH_TIMEOUT(m_sync->state(), Sync::Idle, 20000);
     QVERIFY(openElsewhere(localFile()).contains(QStringLiteral("Computer")));
+}
+
+void SyncTest::aNewPathKeepsAConfirmation()
+{
+    m_sync->changePath(QStringLiteral("/Other.kdbx"));
+    QTRY_COMPARE_WITH_TIMEOUT(fakeNextcloud.uploads.size(), 2, TimeoutMs);
+    waitUntilSynced();
+}
+
+void SyncTest::aNewPathConfirmsNothing()
+{
+    // As if the sync settings had come with a file.
+    QVERIFY(Databases::forgetSync(Name));
+    fakeNextcloud.requests = 0;
+    m_sync->changePath(QStringLiteral("/Other.kdbx"));
+    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->busy(), TimeoutMs);
+    QTRY_VERIFY_WITH_TIMEOUT(m_sync->state() != Sync::Syncing, TimeoutMs);
+    QCOMPARE(m_sync->problem(), Sync::Unconfirmed);
+    QVERIFY(m_sync->takeConfirmationRequest());
+    QCOMPARE(fakeNextcloud.requests, 0);
+    QCOMPARE(m_sync->storedPath(), QStringLiteral("/Other.kdbx"));
+
+    m_sync->confirmConfiguration();
+    waitUntilSynced();
+    QVERIFY(fakeNextcloud.requests > 0);
 }
 
 int main(int argc, char *argv[])

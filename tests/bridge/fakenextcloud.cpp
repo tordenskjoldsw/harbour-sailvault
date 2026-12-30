@@ -48,12 +48,14 @@ QByteArray NextcloudClient::lastFingerprint() const
 
 void NextcloudClient::userId(const UserId &done)
 {
+    ++fakeNextcloud.requests;
     QTimer::singleShot(0, this, [done] { done(Ok, QStringLiteral("user")); });
 }
 
 void NextcloudClient::download(const QString &, const QString &, const QByteArray &ifNoneMatch,
                                const Downloaded &done)
 {
+    ++fakeNextcloud.requests;
     const auto answer = [ifNoneMatch, done] {
         if (fakeNextcloud.file.isEmpty())
             done(NotFound, QByteArray(), QByteArray());
@@ -71,6 +73,7 @@ void NextcloudClient::download(const QString &, const QString &, const QByteArra
 void NextcloudClient::upload(const QString &, const QString &, const QByteArray &data,
                              const QByteArray &ifMatch, const Uploaded &done)
 {
+    ++fakeNextcloud.requests;
     QTimer::singleShot(0, this, [data, ifMatch, done] {
         const bool matches = ifMatch.isEmpty() ? fakeNextcloud.file.isEmpty()
                                                : ifMatch == fakeNextcloud.etag;

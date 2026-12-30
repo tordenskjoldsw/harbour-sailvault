@@ -13,6 +13,7 @@ struct FakeNextcloud {
     QByteArray file;
     QByteArray etag;
     int version = 0;
+    int requests = 0;
     QList<QByteArray> uploads;
     // While set, the answer to a download waits in heldDownload.
     bool holdDownloads = false;

@@ -103,7 +103,8 @@ public:
     // True once per unconfirmed configuration, for the page that asks.
     Q_INVOKABLE bool takeConfirmationRequest();
     // Moves the sync to another file on the same server with the stored
-    // login; the next sync uses it.
+    // login; the next sync uses it, after a confirmation if the settings
+    // were not confirmed before.
     Q_INVOKABLE void changePath(const QString &path);
     // Sets up sync for the open database through Nextcloud Login Flow v2:
     // opens the login page in the browser and waits for access.
@@ -145,6 +146,7 @@ private:
     void download();
     void merge(const QByteArray &data, const QByteArray &etag);
     void onMerged();
+    bool changeStoredSettings(const QByteArray &path, const QByteArray &pin);
     void uploadIfNeeded();
     void upload();
     void createFolders(const QStringList &folders);
@@ -152,7 +154,7 @@ private:
     Problem problemOf(NextcloudClient::Result result, const QByteArray &pin);
     void remember();
     void confirm(const QByteArray &digest);
-    bool confirmed() const;
+    bool confirmed(const QByteArray &digest) const;
     QString settingsGroup() const;
 
     void checkSetup();

@@ -187,13 +187,13 @@ void Sync::confirm(const QByteArray &digest)
     m_confirmationRequested = false;
 }
 
-bool Sync::confirmed() const
+bool Sync::confirmed(const QByteArray &digest) const
 {
     QSettings settings(Databases::settingsPath(), QSettings::IniFormat);
     settings.beginGroup(settingsGroup());
-    return !m_configuration.isEmpty()
+    return !digest.isEmpty()
         && QByteArray::fromHex(settings.value(QStringLiteral("confirmed")).toByteArray())
-               == m_configuration;
+               == digest;
 }
 
 bool Sync::certificateReplaced() const
@@ -227,16 +227,31 @@ void Sync::changePath(const QString &path)
     if (!m_configured || remote.length() < 2 || remote == storedPath())
         return;
     abortSync();
-    QByteArray password = m_vault->syncSetting(SV_SYNC_APP_PASSWORD);
-    // Saving the entry starts the next sync.
-    const QByteArray pin = m_vault->syncSetting(SV_SYNC_CERTIFICATE);
-    const bool stored = m_vault->storeSyncSettings(storedServer(), storedLoginName(), password,
-                                                   remote, pin);
-    secureWipe(password);
-    if (stored)
-        confirm(configurationDigest(m_vault->syncSetting(SV_SYNC_SERVER),
-                                    m_vault->syncSetting(SV_SYNC_USER), remote.toUtf8(), pin));
+    const bool stored = changeStoredSettings(remote.toUtf8(),
+                                             m_vault->syncSetting(SV_SYNC_CERTIFICATE));
     setSetupState(stored ? SetupDone : SetupFailed, stored ? NoProblem : ServerProblem);
+}
+
+// Stores another path and pin with the server and login the database has;
+// saving them starts the next sync. Settings this device never confirmed,
+// such as those of an added file, stay unconfirmed.
+bool Sync::changeStoredSettings(const QByteArray &path, const QByteArray &pin)
+{
+    const QByteArray server = m_vault->syncSetting(SV_SYNC_SERVER);
+    const QByteArray loginName = m_vault->syncSetting(SV_SYNC_USER);
+    const bool wasConfirmed = confirmed(
+        configurationDigest(server, loginName, m_vault->syncSetting(SV_SYNC_PATH),
+                            m_vault->syncSetting(SV_SYNC_CERTIFICATE)));
+    QByteArray password = m_vault->syncSetting(SV_SYNC_APP_PASSWORD);
+    const bool stored = m_vault->storeSyncSettings(QString::fromUtf8(server),
+                                                   QString::fromUtf8(loginName), password,
+                                                   QString::fromUtf8(path), pin);
+    secureWipe(password);
+    if (stored && wasConfirmed)
+        confirm(configurationDigest(server, loginName, path, pin));
+    else if (stored)
+        m_confirmationRequested = false;
+    return stored;
 }
 
 void Sync::onVaultStateChanged()
@@ -387,7 +402,7 @@ void Sync::sync()
     }
     // Not a single request for a configuration this device has not
     // confirmed: it may have arrived inside a merged file.
-    if (!confirmed()) {
+    if (!confirmed(m_configuration)) {
         m_client->clearAccount();
         if (m_state != Failed || m_problem != Unconfirmed) {
             m_state = Failed;
@@ -754,15 +769,7 @@ void Sync::trustCertificate()
     }
     if (m_state != Failed || m_problem != CertificateUnknown)
         return;
-    QByteArray password = m_vault->syncSetting(SV_SYNC_APP_PASSWORD);
-    const QByteArray server = m_vault->syncSetting(SV_SYNC_SERVER);
-    const QByteArray loginName = m_vault->syncSetting(SV_SYNC_USER);
-    const QByteArray path = m_vault->syncSetting(SV_SYNC_PATH);
-    // The new pin is saved and confirmed, and the save starts the next sync.
-    if (m_vault->storeSyncSettings(QString::fromUtf8(server), QString::fromUtf8(loginName),
-                                   password, QString::fromUtf8(path), m_fingerprint))
-        confirm(configurationDigest(server, loginName, path, m_fingerprint));
-    secureWipe(password);
+    changeStoredSettings(m_vault->syncSetting(SV_SYNC_PATH), m_fingerprint);
 }
 
 void Sync::setSetupState(SetupState state, Problem problem)
