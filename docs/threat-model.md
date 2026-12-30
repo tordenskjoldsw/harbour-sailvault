@@ -164,6 +164,10 @@ Protected:
 - The header SHA-256 and HMAC and the per-block HMAC are checked before any
   decrypted data is used, so a modified file is rejected unless the attacker
   knows the credentials.
+- Merging a file that was unlocked with other credentials, such as a shared
+  one, only adds and updates: its deletion records are ignored, so it cannot
+  remove entries or groups, and attachments it refers to but does not hold
+  are left out.
 - Parsing is done in Rust with the bounds listed above; malformed input
   produces an error, not undefined behavior. `unsafe` code is limited to the
   C API.
@@ -236,7 +240,8 @@ Protected:
   certificate (not the password). Setting sync up on the phone confirms it;
   a configuration that arrived any other way, such as with a copy from
   another device, sends nothing until the user accepted a dialog showing
-  the server. Entries merged from a database unlocked with other
+  the server. Changing the file or accepting a new certificate keeps a
+  confirmation but never creates one. Entries merged from a database unlocked with other
   credentials, such as a shared one, lose the sync marker, so such a file
   cannot redirect the sync (security review before the Harbour
   submission).
@@ -258,8 +263,8 @@ Limits:
   read the app password and the encrypted file.
 - The app password exists in Qt buffers during a sync and cannot be wiped
   there, like other Qt strings.
-- Deletions from the other copy are applied when the item did not change
-  afterwards; a server that serves a file with forged deletion records
+- Deletions from a copy with the same credentials are applied when the item
+  did not change afterwards; a server that serves a file with forged deletion records
   could only do so with the credentials of the database.
 
 ## Known limits of the implementation
