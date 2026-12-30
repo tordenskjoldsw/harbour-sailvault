@@ -141,7 +141,7 @@ Fingerprint: not reachable from a Harbour app. The Phase 1 spike showed that
 Sailfish Secrets only offers a Confirm dialog for DeviceLock collections on
 the Jolla Phone; direct access to the fingerprint daemon or polkit is not
 allowed in Harbour. Details: `docs/spike-results.md`. A convenience unlock
-is only possible as an opt-in quick unlock in RAM (section 14).
+is only possible as an opt-in quick unlock with a PIN (section 14).
 
 ## 7. Data safety design
 
@@ -653,6 +653,46 @@ Part B - sync with Nextcloud over WebDAV (section 8):
 
 Decided:
 
+- Quick unlock with a PIN (2026-12-30), on top of the convenience unlock
+  decision of 2026-10-04 below. Off by default, turned on per database in
+  the settings. A PIN has at least 6 digits and no simple pattern such as
+  123456 or 121212. It reopens the database after every lock, also a
+  manual one, with one attempt; a wrong PIN, the time limit, quitting the
+  app or another database asks for the master password. The time limit is
+  1, 3, 6 or 12 hours, 6 by default, counted from the last time the master
+  password was entered; a PIN unlock does not extend it. 24 hours is left
+  out: a phone lost in the evening would still open the next day.
+  Setting a PIN, changing it and a longer limit need the master password.
+  Otherwise someone at the open app for a minute could set a PIN to come
+  back with. Turning it off and a shorter limit do not.
+  The PIN is set once and stays until it is changed or turned off, since
+  setting it after every start would keep people from using it. For that
+  the database's own CustomData holds a key derived from the PIN with
+  Argon2id, and the limit; nothing is stored outside the encrypted file.
+  The key is sealed with a key from the composite key and the database's
+  own KDF: parsing and saving leave copies of the text in memory, which
+  must neither reveal the key nor test a guessed master password faster
+  than the file does. After an unlock the KDF runs once more for that, in
+  the background; a lock waits for it. Changing the KDF in another program
+  turns the quick unlock off.
+  Settings from a database with other credentials do not count.
+  Cost: whoever opens a copy with the master password can guess the PIN
+  from it, so the app advises against using the phone's code. A merge
+  never takes the setting from another copy, and adding a database removes
+  it before the copy is stored: a PIN someone else knows must not open it here.
+  On a lock only the composite key stays in RAM, encrypted with the PIN's
+  key; reopening runs the real KDF, and no check value for the PIN is
+  kept. Two separate reviews before the first release (2026-12-30) led to
+  the master password for changes, the seal and the wiping of used
+  tickets; `tools/run-quick-unlock-residue.sh` searches the memory of a
+  locked process for the keys. A second round found that opening a database
+  left the composite key on the stack, with or without a PIN and also in the
+  releases up to 0.8.4; those calls now wipe their stack. A third round
+  found that the seal, then without a KDF, was such a faster test, and that
+  an unlock during which the phone slept could outlast the time limit.
+  Verified on the Jolla Phone (2026-12-30): the memory search, reopening
+  with the PIN, a wrong PIN, and a longer limit asking for the master
+  password. Remaining risk: `docs/threat-model.md`.
 - Deletions from foreign copies (2026-12-30): a merge applies the deletion
   records of the other copy only if it was unlocked with the same
   credentials. Reason: the records carry no proof of who deleted what and

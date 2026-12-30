@@ -17,6 +17,7 @@ device yet.
 | Master password | Typed into the unlock page; never stored |
 | Database file | `~/.local/share/de.tordenskjold/sailvault/databases/<name>.kdbx`, owner-only permissions |
 | Key file | `~/.local/share/de.tordenskjold/sailvault/keyfiles/<name>.key`, unencrypted, owner-only permissions; read into RAM during unlock |
+| PIN of the quick unlock, if turned on | Typed into the unlock page; a key derived from it is stored in the database, encrypted like every entry |
 | Clipboard content | The system clipboard, for up to 30 seconds after a copy |
 | Backups | `~/.local/share/de.tordenskjold/sailvault/backups/`: the three newest versions the app replaced, encrypted like the database |
 | Name of the last database, ETag and file digest of the last sync | `~/.config/de.tordenskjold/sailvault/settings.ini` (no secrets) |
@@ -116,9 +117,62 @@ Limits:
   service that the sandbox does not allow. The background rule locks 1
   minute after the display turns off, or within 5 seconds of waking up if
   the phone slept longer.
-- Fingerprint unlock is not available to Harbour apps (Phase 1 result), so
-  there is no quick re-authentication; the auto-lock timeouts are a
-  trade-off between exposure and typing the master password.
+- Fingerprint unlock is not available to Harbour apps (Phase 1 result).
+  The auto-lock timeouts are a trade-off between exposure and typing the
+  master password; the quick unlock below is the opt-in alternative.
+
+#### Quick unlock with a PIN (off by default)
+
+Protected:
+
+- A PIN gets one attempt. After a wrong one, after a master password was
+  tried, right or wrong, after the time limit (1, 3, 6
+  or 12 hours from the last time the master password was entered, counting
+  sleep time), after the app was closed and for another database only the
+  master password opens the database. PINs have at least 6 digits; simple
+  patterns such as 123456 or 121212 are refused.
+- Setting a PIN, changing it and a longer time limit need the master
+  password, so someone at the open app for a moment cannot set a PIN to
+  come back with, and someone who knows the PIN cannot stay in longer. A
+  database protected by a key file alone has no password to ask for here.
+- A lock still wipes the decrypted database. What stays, in RAM only, is
+  the composite key encrypted with a key derived from the PIN (Argon2id,
+  256 MiB, 3 iterations). No value to check a PIN against is kept with it:
+  a guess also has to go through the database's own KDF. The
+  encrypted key is overwritten after the attempt and at the time limit; if
+  the phone sleeps then, within a minute after it wakes up.
+- The key derived from the PIN is stored in the database, sealed with a key
+  from the composite key and the database's own KDF. Copies of that text can
+  stay in buffers that are not wiped (see the known limits). They do not
+  open the encrypted key, and testing a guessed master password or PIN
+  against them costs one run of that KDF, as with the file. The app opens
+  the setting in the background after an unlock; a lock waits for that, as
+  for a running save. `tools/run-quick-unlock-residue.sh` searches the memory of
+  a process that locked a database this way and finds none of these keys.
+- SailVault's merge never takes this setting from another copy, and adding
+  a database removes it, valid or not, before the copy is stored. A setting that another program merged in counts
+  only if that database had the same credentials.
+
+Limits:
+
+- Someone who saw the PIN and holds the phone opens the database until the
+  time limit. "Lock" does not end that; closing the app or turning the
+  quick unlock off does. The limit applies to unlocking, up to the moment
+  the database opens: a database that is
+  open stays open while it is used.
+- Code that can read the app's memory while it is locked, and the database
+  file, can try all PINs. Argon2id only slows that down: a million
+  six-digit PINs do not last against a computer.
+- The PIN typed into the unlock page is a Qt string like the master
+  password and is freed without being wiped (see the known limits). Code
+  that reads the memory may find it.
+- Whoever opens a copy of the database with the master password can guess
+  the PIN from it. That matters where the PIN is used elsewhere, so the app
+  advises against the phone's own code.
+- When a change to the PIN cannot be saved, or the app closes before it is,
+  the previous PIN applies again
+  after the next unlock with the master password, like any change that was
+  discarded.
 
 ### 3. Other apps on the same phone
 
@@ -318,8 +372,12 @@ Limits:
   zeroized, also when they grow: a growing buffer moves into a larger
   allocation and the old one is wiped.
 - **Copies by the compiler.** Keys are derived straight into zeroized
-  buffers, but the compiler may still leave copies in registers or stack
-  slots that are not wiped.
+  buffers, but the compiler leaves further copies on the stack. The calls
+  that open, create and save a database and those of the quick unlock run on
+  128 KiB of stack that are overwritten afterwards. Up to 0.8.4 they were
+  not, and the composite key could stay in memory after a lock.
+  `tools/run-quick-unlock-residue.sh` checks this, also without a PIN.
+  Registers are not wiped.
 - **JSON parser buffers are not wiped.** When reading a Bitwarden export,
   `serde_json` copies strings with escape sequences through an internal
   buffer that is freed without zeroing; every value the core keeps is
@@ -356,8 +414,7 @@ Limits:
 
 ## Changes in later phases
 
-- None planned at the moment; a quick unlock (Phase 7, opt-in, RAM only)
-  would add a section here.
+- None planned at the moment.
 
 ## Reporting
 

@@ -15,8 +15,8 @@ What it does not do
 - No one-time codes (TOTP). TOTP fields from KeePassXC are kept and shown as hidden fields. KeePassXC still shows the codes from the same file.
 
 How the passwords are protected
-- You type the full master password every time. Nothing on the phone unlocks the database without it.
-- Nothing decrypted is written to storage. When the database locks, the keys are wiped from memory. It locks after five minutes without use and after one minute in the background.
+- By default you type the full master password every time. If you want, a PIN opens the database again after it locked, for 1 to 12 hours. After one wrong PIN or when you close the app, SailVault asks for the master password again.
+- Nothing decrypted is written to storage. When the database locks, the keys are wiped from memory. If you turned on the PIN, the key stays in memory in encrypted form until the time limit. It locks after five minutes without use and after one minute in the background.
 - A copied password is removed from the clipboard after 30 seconds.
 - Databases and key files are kept in SailVault's private storage.
 - Before a save replaces the database, SailVault opens the new file again and checks it. The last three versions are kept as backups.

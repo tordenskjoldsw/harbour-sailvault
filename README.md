@@ -42,6 +42,9 @@ The screenshots show a demo database with made-up data.
   when the database locks.
 - Lock after five minutes without use and after one minute in the
   background.
+- Optional quick unlock, off by default: a PIN reopens the database after
+  it locked, until a time limit of 1 to 12 hours. One wrong PIN, or
+  closing the app, asks for the master password again.
 - Password generator.
 - Rates passwords with the estimator KeePassXC uses (zxcvbn): the master
   password of a new database, where one that is too easy to guess is
@@ -84,12 +87,13 @@ same database after SailVault has saved it.
 ## Security
 
 SailVault connects to nothing but your own Nextcloud, and only once you set
-up sync. It never writes decrypted data to disk and asks for the full master
-password every time.
+up sync. It never writes decrypted data to disk. By default it asks for the
+full master password every time; a quick unlock with a PIN is optional.
 
 - Decryption, key handling and parsing run in a Rust core that does no
   file or network I/O. Keys and decrypted values are wiped from memory
-  when the database locks.
+  when the database locks. With the quick unlock on, the key stays there
+  encrypted until the time limit.
 - The UI only gets what it displays: list titles and the one field you
   open.
 - Every save goes to a temporary file, is decrypted again to verify it and
