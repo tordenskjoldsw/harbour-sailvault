@@ -70,7 +70,7 @@ impl Database {
             binary_map: HashMap::new(),
             limits: self.history_limits(),
             previous_parent: self.header().minor_version >= 1 || other.header().minor_version >= 1,
-            strip_sync_marker: !self.has_key_of(other),
+            same_credentials: self.has_key_of(other),
             changes: MergeChanges::default(),
         };
         merge.groups(other.document())?;
@@ -98,7 +98,9 @@ struct Merge<'a> {
     binary_map: HashMap<usize, usize>,
     limits: HistoryLimits,
     previous_parent: bool,
-    strip_sync_marker: bool,
+    // A copy with other credentials, such as a shared one, may be somebody
+    // else's: its sync marker and its deletions are not taken over.
+    same_credentials: bool,
     changes: MergeChanges,
 }
 
@@ -209,7 +211,11 @@ impl Merge<'_> {
         }
 
         // An entry deleted here and not changed since is not added back.
-        let deleted_at = deletion_times(&self.document, source);
+        let deleted_at = self
+            .deletion_records(source)
+            .into_iter()
+            .map(|(uuid, record)| (uuid, time_of(&record, "DeletionTime")))
+            .collect::<HashMap<_, _>>();
         let mut placements = Vec::new();
         let mut seen = HashSet::new();
         let mut pending = vec![(source_root, target_root)];
@@ -344,28 +350,40 @@ impl Merge<'_> {
         Ok(())
     }
 
-    /// Combines the deletions of both copies, keeping the earliest time per
-    /// item, and removes what did not change after its deletion. Items that
-    /// stay lose their record, as in KeePassXC's `mergeDeletions`.
-    fn deletions(&mut self, source: &Element) -> Result<()> {
+    /// The deletions that count, each item with its earliest record: those of
+    /// this copy and, if it has the same credentials, of the other one.
+    fn deletion_records(&self, source: &Element) -> Vec<(Uuid, Element)> {
+        let theirs = self.same_credentials.then(|| deleted_objects(source));
         let mut records: Vec<(Uuid, Element)> = Vec::new();
+        let mut positions: HashMap<Uuid, usize> = HashMap::new();
         for record in deleted_objects(&self.document)
             .into_iter()
-            .chain(deleted_objects(source))
+            .chain(theirs.into_iter().flatten())
         {
             let Some(uuid) = record.child("UUID").and_then(decode_uuid) else {
                 continue;
             };
-            match records.iter_mut().find(|(known, _)| *known == uuid) {
-                Some((_, known))
-                    if time_of(record, "DeletionTime") < time_of(known, "DeletionTime") =>
-                {
-                    *known = record.clone();
+            match positions.get(&uuid) {
+                Some(&position) => {
+                    let known = &mut records[position].1;
+                    if time_of(record, "DeletionTime") < time_of(known, "DeletionTime") {
+                        *known = record.clone();
+                    }
                 }
-                Some(_) => {}
-                None => records.push((uuid, record.clone())),
+                None => {
+                    positions.insert(uuid, records.len());
+                    records.push((uuid, record.clone()));
+                }
             }
         }
+        records
+    }
+
+    /// Combines the deletions of both copies, keeping the earliest time per
+    /// item, and removes what did not change after its deletion. Items that
+    /// stay lose their record, as in KeePassXC's `mergeDeletions`.
+    fn deletions(&mut self, source: &Element) -> Result<()> {
+        let records = self.deletion_records(source);
         if records.is_empty() {
             return Ok(());
         }
@@ -481,7 +499,7 @@ impl Merge<'_> {
     fn adopt(&mut self, element: &Element) -> Element {
         let mut copy = element.clone();
         self.remap_attachments(&mut copy);
-        if self.strip_sync_marker {
+        if !self.same_credentials {
             remove_sync_marker(&mut copy);
         }
         copy
@@ -634,24 +652,6 @@ fn index_entries(group: &Element, path: &mut Vec<usize>, index: &mut HashMap<Uui
     }
 }
 
-/// The earliest deletion time of each item either copy records.
-fn deletion_times(target: &Element, source: &Element) -> HashMap<Uuid, Option<i64>> {
-    let mut times: HashMap<Uuid, Option<i64>> = HashMap::new();
-    for record in deleted_objects(target)
-        .into_iter()
-        .chain(deleted_objects(source))
-    {
-        if let Some(uuid) = record.child("UUID").and_then(decode_uuid) {
-            let time = time_of(record, "DeletionTime");
-            times
-                .entry(uuid)
-                .and_modify(|known| *known = (*known).min(time))
-                .or_insert(time);
-        }
-    }
-    times
-}
-
 fn deleted_objects(document: &Element) -> Vec<&Element> {
     document
         .child("Root")
@@ -710,6 +710,7 @@ mod tests {
     use super::*;
     use crate::kdbx::database::encode_uuid;
     use crate::kdbx::inner_header::ProtectedStream;
+    use crate::kdbx::key::CompositeKey;
     use crate::kdbx::time::kdbx_time;
     use crate::kdbx::{xml, Group};
 
@@ -993,5 +994,30 @@ mod tests {
             target.attachment(&reference).unwrap().data.as_slice(),
             b"own"
         );
+    }
+
+    #[test]
+    fn deletions_of_a_copy_with_other_credentials_do_not_count() {
+        let far_future = 100_000 * DAY;
+        let content = group(2, "Mine", DAY, 0, &entry(1, "e", DAY, 0, ""));
+        let records = deleted(1, far_future) + &deleted(2, far_future);
+        let foreign = database(&entry(3, "theirs", DAY, 0, ""), &records)
+            .with_key(CompositeKey::new(Some(b"other"), None).unwrap());
+
+        let mut target = database(&content, "");
+        let changes = target.merge_from(&foreign).unwrap();
+        assert_eq!((changes.added, changes.deleted), (1, 0));
+        assert!(target.entry(&[1; UUID_LENGTH]).is_some());
+        assert!(target.deleted_objects().is_empty());
+
+        // Deletions recorded here still keep the foreign entry out.
+        let mut target = database("", &deleted(3, 2 * DAY));
+        assert!(!target.merge_from(&foreign).unwrap().any());
+        assert_eq!(target.deleted_objects().len(), 1);
+
+        // The same records in a copy of this database count.
+        let mut target = database(&content, "");
+        let own = database("", &records);
+        assert_eq!(target.merge_from(&own).unwrap().deleted, 2);
     }
 }

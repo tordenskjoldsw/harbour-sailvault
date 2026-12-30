@@ -513,6 +513,11 @@ impl Database {
             from_kdbx3: false,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_key(self, key: CompositeKey) -> Self {
+        Self { key, ..self }
+    }
 }
 
 #[cfg(test)]

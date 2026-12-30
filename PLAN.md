@@ -642,6 +642,11 @@ Part B - sync with Nextcloud over WebDAV (section 8):
 
 Decided:
 
+- Deletions from foreign copies (2026-12-30): a merge applies the deletion
+  records of the other copy only if it was unlocked with the same
+  credentials. Reason: the records carry no proof of who deleted what and
+  when, so a crafted shared file could remove entries. Cost: a copy whose
+  master password was changed no longer deletes here; its entries stay.
 - Hardware key without a password (2026-12-29, applies if hardware keys
   are supported): SailVault opens a database that KeePassXC protected with
   a hardware key only, for compatibility. When setting up a database it
