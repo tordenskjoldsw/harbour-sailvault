@@ -525,6 +525,17 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   mode the header reported saving, syncing and then no connection, and
   switching flight mode off synced on its own.
 
+- Data loss fixes (2026-12-30), found by an outside review and by tests
+  against a simulated Nextcloud (`tests/bridge/tst_sync.cpp`): saves,
+  merges, password reports and syncs no longer get in each other's way, and
+  the sync state goes with its database.
+  Verified on the Jolla Phone with a real Nextcloud (2026-12-30): changes
+  on both sides merged; a password changed from the open password report
+  was saved; a new path synced without a question; an older copy added
+  under the name of a deleted database asked for a confirmation, and the
+  newer entry came back from the server. Failed saves and a download that
+  meets a merge or a report are tested on the host only.
+
 ### Phase 6 - Harbour submission
 
 - Submit; fix QA findings before growing the feature set (criterion 1)
