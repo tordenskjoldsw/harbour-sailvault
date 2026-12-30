@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use sailvault_core::kdbx::{CompositeKey, Database, KdfLevel};
+use sailvault_core::quick_unlock::QuickUnlock;
 
 const PASSWORD: &[u8] = b"sailvault-fixture";
 const KEY_FILE: &str = "fixture.keyx";
@@ -87,6 +88,9 @@ fn main() {
     edited
         .set_excluded_from_reports(&first_entry, true, NOW)
         .expect("entry is excluded");
+    QuickUnlock::derive(&edited, b"271828", 6)
+        .and_then(|quick_unlock| quick_unlock.store(&mut edited))
+        .expect("quick unlock is on");
     let one_more = format!("more\t{}", fixtures.join(EDITED_FIXTURE).display());
     output.write("edited-kdbx41.kdbx", &edited, false, &one_more);
 

@@ -48,11 +48,16 @@ impl Database {
         Self::open(data, self.key.clone())
     }
 
+    /// Whether `key` opens this database.
+    pub(crate) fn has_key(&self, key: &CompositeKey) -> bool {
+        self.key.as_bytes() == key.as_bytes()
+    }
+
     /// Whether `other` was unlocked with the same credentials. Both keys are
     /// local and the result is not observable from outside, so a plain
     /// comparison is fine.
     pub(super) fn has_key_of(&self, other: &Database) -> bool {
-        self.key.as_bytes() == other.key.as_bytes()
+        self.has_key(&other.key)
     }
 
     /// A database from its parts, checked like an opened one.
@@ -142,6 +147,10 @@ impl Database {
     /// interpret.
     pub fn document(&self) -> &Element {
         &self.document
+    }
+
+    pub(crate) fn composite_key(&self) -> &CompositeKey {
+        &self.key
     }
 
     pub(crate) fn document_mut(&mut self) -> &mut Element {

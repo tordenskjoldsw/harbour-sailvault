@@ -968,6 +968,7 @@ fn header_and_rust_declare_the_same_constants_and_functions() {
         include_str!("database.rs"),
         include_str!("edit.rs"),
         include_str!("password.rs"),
+        include_str!("quick_unlock.rs"),
         include_str!("read.rs"),
         include_str!("strength.rs"),
         include_str!("sync.rs"),

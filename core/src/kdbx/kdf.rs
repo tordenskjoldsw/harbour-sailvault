@@ -106,12 +106,16 @@ impl KdfParameters {
     /// The same parameters with a fresh seed. KeePassXC and KeePass draw a
     /// new one on every save.
     pub(crate) fn with_new_seed(&self) -> Result<Self> {
-        let mut renewed = self.clone();
-        match &mut renewed {
-            Self::AesKdf { seed, .. } => random::fill(seed)?,
-            Self::Argon2 { salt, .. } => *salt = random::array::<SEED_LENGTH>()?.to_vec(),
+        Ok(self.with_seed(random::array()?))
+    }
+
+    pub(crate) fn with_seed(&self, new_seed: [u8; SEED_LENGTH]) -> Self {
+        let mut reseeded = self.clone();
+        match &mut reseeded {
+            Self::AesKdf { seed, .. } => *seed = new_seed,
+            Self::Argon2 { salt, .. } => *salt = new_seed.to_vec(),
         }
-        Ok(renewed)
+        reseeded
     }
 
     /// Keys in the order KeePassXC writes them (sorted, `$UUID` first).

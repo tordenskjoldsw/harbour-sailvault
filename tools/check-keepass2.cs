@@ -92,6 +92,9 @@ static class CheckKeePass2
                 string difference = FirstDifference(Content(Open(parts[3], parts[1])), Content(database));
                 return difference == null ? null : "differs from the original at: " + difference;
             case "more":
+                // KeePass 2 writes the custom data it read back on a save.
+                if (string.IsNullOrEmpty(database.CustomData.Get("SailVault/Local/QuickUnlock")))
+                    return "the quick unlock settings are missing";
                 uint before = Open(parts[3], parts[1]).RootGroup.GetEntriesCount(true);
                 return entries == before + 1 ? null : entries + " entries, expected " + (before + 1);
             case "entries":

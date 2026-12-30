@@ -9,6 +9,7 @@ mod bitwarden;
 mod database;
 mod edit;
 mod password;
+mod quick_unlock;
 mod read;
 mod strength;
 mod sync;
@@ -21,6 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::bitwarden::ImportError;
 use crate::kdbx::{Database, KdbxError, NewGroup, Result};
+use crate::quick_unlock::QuickUnlock;
 use crate::secret::wiping_the_stack;
 
 pub const SV_OK: i32 = 0;
@@ -72,6 +74,9 @@ const UUID_LENGTH: usize = SV_UUID_LENGTH;
 
 pub struct SvDatabase {
     database: Database,
+    /// Set while it is on; an opened database first needs its stored
+    /// settings opened.
+    quick_unlock: Option<Box<QuickUnlock>>,
 }
 
 // The C++ bridge opens and saves the database and reads imports on a pool
@@ -227,7 +232,10 @@ fn import_status(error: ImportError) -> i32 {
 fn hand_out(out: &mut *mut SvDatabase, open: impl FnOnce() -> Result<Database>) -> i32 {
     wiping_the_stack(|| match open() {
         Ok(database) => {
-            *out = Box::into_raw(Box::new(SvDatabase { database }));
+            *out = Box::into_raw(Box::new(SvDatabase {
+                database,
+                quick_unlock: None,
+            }));
             SV_OK
         }
         Err(error) => status(error),

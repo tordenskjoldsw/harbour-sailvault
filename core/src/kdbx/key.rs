@@ -40,6 +40,10 @@ impl CompositeKey {
         Ok(key)
     }
 
+    pub(crate) fn from_bytes(bytes: &[u8; KEY_LENGTH]) -> Self {
+        Self(*bytes)
+    }
+
     pub(crate) fn as_bytes(&self) -> &[u8; KEY_LENGTH] {
         &self.0
     }

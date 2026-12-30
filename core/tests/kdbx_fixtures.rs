@@ -9,6 +9,7 @@ use sailvault_core::kdbx::{
     version, Argon2Variant, Cipher, CompositeKey, Compression, Database, Entry, Group, KdbxError,
     KdfLevel, KdfParameters, NewField, OuterHeader,
 };
+use sailvault_core::quick_unlock::{QuickUnlock, Stored};
 
 const KDBX31: &[u8] = include_bytes!("fixtures/kdbx31-aeskdf.kdbx");
 const KDBX31_KEYFILE: &[u8] = include_bytes!("fixtures/kdbx31-aeskdf-keyfile.kdbx");
@@ -1522,6 +1523,23 @@ fn without_settings_changed(xml: &str) -> String {
         .filter(|line| !line.trim_start().starts_with("<SettingsChanged>"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[test]
+fn keepassxc_keeps_the_quick_unlock_settings_when_it_saves() {
+    let mut database = open(AES_ARGON2D, false);
+    let quick_unlock = QuickUnlock::derive(&database, b"271828", 6).unwrap();
+    quick_unlock.store(&mut database).unwrap();
+    let file = TempFile::write("quick-unlock", &database.save().unwrap());
+    keepassxc_cli(&["mkdir"], &file, false, &["/Added by KeePassXC"]);
+    let saved = open(&std::fs::read(&file.0).unwrap(), false);
+    assert!(saved
+        .root_group()
+        .unwrap()
+        .groups()
+        .any(|group| *group.name() == "Added by KeePassXC"));
+    let kept = Stored::read(&saved).unwrap().open().unwrap().unwrap();
+    assert_eq!(kept.hours(), 6);
 }
 
 // Merging two copies: KeePassXC's `keepassxc-cli merge` is the reference

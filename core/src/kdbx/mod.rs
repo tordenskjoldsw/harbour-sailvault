@@ -4,6 +4,7 @@
 //! `KdbxXmlWriter.cpp`, `keys/`).
 
 mod create;
+mod custom_data;
 mod database;
 mod edit;
 mod error;
@@ -25,12 +26,14 @@ mod variant_dictionary;
 mod xml;
 
 pub use create::KdfLevel;
+pub(crate) use custom_data::LOCAL_PREFIX;
 pub use database::{Attachment, Database, DeletedObject, Entry, Field, Group};
 pub use error::{KdbxError, Result};
 pub use header::{version, Cipher, Compression, OuterHeader};
 pub use inner_header::Binary;
 pub use kdf::{Argon2Variant, KdfParameters};
 pub use key::CompositeKey;
+pub(crate) use key::KEY_LENGTH;
 pub use layout::{NewEntry, NewField, ORIGIN_BITWARDEN, STANDARD_KEYS};
 pub use merge::{MergeSummary, NewGroup};
 pub use merge_database::MergeChanges;

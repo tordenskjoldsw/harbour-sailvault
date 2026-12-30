@@ -70,6 +70,9 @@ typedef struct SvList SvList;
 typedef struct SvFieldList SvFieldList;
 typedef struct SvImport SvImport;
 typedef struct SvPasswordReport SvPasswordReport;
+typedef struct SvQuickUnlock SvQuickUnlock;
+typedef struct SvStoredQuickUnlock SvStoredQuickUnlock;
+typedef struct SvTicket SvTicket;
 
 /* UTF-8, not NUL-terminated. Release with sv_string_free, which zeroizes it. */
 typedef struct SvString {
@@ -149,6 +152,51 @@ int32_t sv_database_set_sync_settings(SvDatabase *database, const uint8_t *serve
                                       size_t path_length, const uint8_t *certificate,
                                       size_t certificate_length, int64_t now,
                                       uint8_t *uuid_out);
+/* Quick unlock: a PIN reopens the database after a lock. The database keeps
+ * a key derived from the PIN and a time limit of 1, 3, 6 or 12 hours, which
+ * the caller enforces; changes are saved with the next sv_database_save. */
+/* Whether a PIN is long enough, digits only and not a simple run. */
+bool sv_pin_acceptable(const uint8_t *pin, size_t pin_length);
+/* Whether password and key_file (empty for none) are the ones the database
+ * was unlocked with. Fast: the KDF does not run. */
+bool sv_database_has_credentials(const SvDatabase *database, const uint8_t *password,
+                                 size_t password_length, const uint8_t *key_file,
+                                 size_t key_file_length);
+/* Derives a new PIN for the database without changing it. Runs the KDF
+ * twice; call off the UI thread while nothing modifies database. */
+int32_t sv_quick_unlock_derive(const SvDatabase *database, const uint8_t *pin, size_t pin_length,
+                               uint32_t hours, SvQuickUnlock **out);
+void sv_quick_unlock_free(SvQuickUnlock *quick_unlock);
+/* An opened database has its quick unlock off until its stored settings are
+ * opened and used. The first call copies them, with the key that opens them;
+ * SV_NOT_FOUND when there are none. */
+int32_t sv_database_stored_quick_unlock(const SvDatabase *database, SvStoredQuickUnlock **out);
+void sv_stored_quick_unlock_free(SvStoredQuickUnlock *stored);
+/* Runs the KDF; call off the UI thread. SV_NOT_FOUND when the settings do
+ * not count here. */
+int32_t sv_stored_quick_unlock_open(const SvStoredQuickUnlock *stored, SvQuickUnlock **out);
+/* Always consumes quick_unlock; the database itself does not change. */
+int32_t sv_database_use_quick_unlock(SvDatabase *database, SvQuickUnlock *quick_unlock);
+/* 0 while the quick unlock is off. */
+uint32_t sv_database_quick_unlock_hours(const SvDatabase *database);
+/* Turns the quick unlock on or replaces its PIN; always consumes
+ * quick_unlock. */
+int32_t sv_database_enable_quick_unlock(SvDatabase *database, SvQuickUnlock *quick_unlock);
+/* SV_NOT_FOUND while the quick unlock is off. */
+int32_t sv_database_set_quick_unlock_hours(SvDatabase *database, uint32_t hours);
+/* Also removes settings that were not opened or do not count here; changed
+ * tells whether there were any. */
+int32_t sv_database_disable_quick_unlock(SvDatabase *database, bool *changed);
+/* The database's key, encrypted with the PIN's key, to keep in RAM after a
+ * lock; SV_NOT_FOUND while the quick unlock is off. */
+int32_t sv_ticket_issue(const SvDatabase *database, SvTicket **out);
+/* Opens the database file with the PIN; a wrong PIN is
+ * SV_INVALID_CREDENTIALS. Always consumes ticket. Runs the KDF twice; call
+ * off the UI thread. */
+int32_t sv_ticket_open(SvTicket *ticket, const uint8_t *data, size_t data_length,
+                       const uint8_t *pin, size_t pin_length, SvDatabase **out);
+void sv_ticket_free(SvTicket *ticket);
+
 /* Whether the database was read from a KDBX 3 file. */
 int32_t sv_database_from_kdbx3(const SvDatabase *database, bool *from_kdbx3);
 /* Switches the key derivation to Argon2id at an SV_KDF_* level from the

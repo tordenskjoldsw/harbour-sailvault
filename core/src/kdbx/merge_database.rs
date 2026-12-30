@@ -13,7 +13,8 @@
 //! - An entry or group recorded in `DeletedObjects` of either copy is
 //!   removed unless it changed after the deletion, so emptying the recycle
 //!   bin on one device sticks. KeePassXC's default mode keeps such items.
-//! - Missing custom icons and database CustomData keys are added; other
+//! - Missing custom icons and database CustomData keys are added, except
+//!   keys that belong to one copy (`custom_data::LOCAL_PREFIX`); other
 //!   database settings stay as they are here.
 //!
 //! Unlike KeePassXC, the combined history is always kept and trimmed to this
@@ -25,6 +26,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::custom_data;
 use super::database::{decode_uuid, Database, UUID_LENGTH};
 use super::edit::{require_group_depth, truncate_history, HistoryLimits};
 use super::error::{KdbxError, Result};
@@ -478,6 +480,7 @@ impl Merge<'_> {
                 .filter(|source_item| {
                     let name = key_of(source_item);
                     name.is_some()
+                        && !custom_data::is_local(source_item)
                         && !meta.child(list).is_some_and(|known| {
                             known
                                 .children_named(item)
