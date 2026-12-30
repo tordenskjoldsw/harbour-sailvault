@@ -192,7 +192,8 @@ tools/  Fixture generators, measurement scripts, license notice generator.
 ```
 
 `tools/run-bridge-tests.sh` runs the tests of the C++ bridge on the host
-(`tests/bridge`); they need Qt 5 and no device.
+(`tests/bridge`), the sync against a simulated Nextcloud included; they need
+Qt 5 and no device.
 
 Test databases in `core/tests/fixtures` hold fake data only and are made
 with `keepassxc-cli` or the KeePassXC GUI. Their password is

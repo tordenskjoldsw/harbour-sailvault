@@ -1,0 +1,174 @@
+// The sync through the real Vault and core against a Nextcloud in memory:
+// no change made here or on another device may get lost.
+#include <QFile>
+#include <QGuiApplication>
+#include <QScopedPointer>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include "databases.h"
+#include "fakenextcloud.h"
+#include "sync.h"
+#include "vault.h"
+
+namespace {
+
+const int TimeoutMs = 120000;
+const QString Password = QStringLiteral("made-up master password");
+const QString Name = QStringLiteral("Test");
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+bool writeFile(const QString &path, const QByteArray &data)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+
+void useHome(const QString &path)
+{
+    qputenv("XDG_DATA_HOME", QFile::encodeName(path + QStringLiteral("/data")));
+    qputenv("XDG_CONFIG_HOME", QFile::encodeName(path + QStringLiteral("/config")));
+}
+
+// A weak password, so that the password report lists the entry.
+QVariantMap entry(const QString &title)
+{
+    QVariantMap fields;
+    fields.insert(QStringLiteral("Title"), title);
+    fields.insert(QStringLiteral("Password"), QStringLiteral("pin1"));
+    return fields;
+}
+
+} // namespace
+
+class SyncTest : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void init();
+    void cleanup();
+    void mergesChangesOfBothSides();
+
+private:
+    // Another device: opens file and returns the titles of its entries;
+    // with a title, adds an entry first and stores the result in edited.
+    QStringList openElsewhere(const QByteArray &file, const QString &title = QString(),
+                              QByteArray *edited = nullptr);
+    QByteArray withEntry(const QByteArray &file, const QString &title);
+    QByteArray localFile() const;
+    void add(const QString &title);
+    void waitUntilSynced();
+
+    QScopedPointer<QTemporaryDir> m_directory;
+    QScopedPointer<Vault> m_vault;
+    QScopedPointer<Sync> m_sync;
+    int m_devices = 0;
+};
+
+void SyncTest::init()
+{
+    fakeNextcloud = FakeNextcloud();
+    m_directory.reset(new QTemporaryDir);
+    QVERIFY(m_directory->isValid());
+    useHome(m_directory->filePath(QStringLiteral("phone")));
+    m_vault.reset(new Vault);
+    m_vault->createDatabase(Name, Password, Vault::KdfStandard);
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->state(), Vault::Unlocked, TimeoutMs);
+    m_sync.reset(new Sync(m_vault.data()));
+    m_sync->setUpManually(QStringLiteral("https://cloud.example"), QStringLiteral("/Test.kdbx"),
+                          QStringLiteral("user"), QStringLiteral("app password"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_sync->setupState(), Sync::SetupDone, TimeoutMs);
+    waitUntilSynced();
+    QCOMPARE(fakeNextcloud.uploads.size(), 1);
+}
+
+void SyncTest::cleanup()
+{
+    m_sync.reset();
+    m_vault.reset();
+    m_directory.reset();
+}
+
+QStringList SyncTest::openElsewhere(const QByteArray &file, const QString &title,
+                                    QByteArray *edited)
+{
+    const QString home = m_directory->filePath(QStringLiteral("device-%1").arg(++m_devices));
+    const QString path = home + QStringLiteral(".kdbx");
+    QStringList titles;
+    useHome(home);
+    {
+        Vault vault;
+        if (!writeFile(path, file))
+            return titles;
+        vault.setSourcePath(path);
+        vault.addDatabase(Name, Password, Vault::KdfStandard);
+        QTest::qWaitFor([&vault] { return vault.state() == Vault::Unlocked; }, TimeoutMs);
+        if (!title.isEmpty()) {
+            vault.addEntry(QString(), entry(title));
+            QTest::qWaitFor([&vault] { return !vault.busy(); }, TimeoutMs);
+        }
+        if (edited)
+            *edited = readFile(Databases::databasePath(Name));
+        QSignalSpy finished(&vault, &Vault::passwordReportFinished);
+        if (vault.startPasswordReport() && finished.wait(TimeoutMs)) {
+            for (const QVariant &item : finished.first().first().toList())
+                titles.append(item.toMap().value(QStringLiteral("title")).toString());
+        }
+    }
+    useHome(m_directory->filePath(QStringLiteral("phone")));
+    return titles;
+}
+
+QByteArray SyncTest::withEntry(const QByteArray &file, const QString &title)
+{
+    QByteArray edited;
+    openElsewhere(file, title, &edited);
+    return edited;
+}
+
+QByteArray SyncTest::localFile() const
+{
+    return readFile(Databases::databasePath(Name));
+}
+
+void SyncTest::add(const QString &title)
+{
+    QVERIFY(m_vault->addEntry(QString(), entry(title)));
+    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->busy(), TimeoutMs);
+}
+
+void SyncTest::waitUntilSynced()
+{
+    QTRY_COMPARE_WITH_TIMEOUT(m_sync->state(), Sync::Idle, TimeoutMs);
+}
+
+void SyncTest::mergesChangesOfBothSides()
+{
+    fakeNextcloud.store(withEntry(fakeNextcloud.file, QStringLiteral("Computer")));
+    add(QStringLiteral("Phone"));
+    waitUntilSynced();
+
+    const QStringList titles = openElsewhere(fakeNextcloud.file);
+    QVERIFY(titles.contains(QStringLiteral("Computer")));
+    QVERIFY(titles.contains(QStringLiteral("Phone")));
+    QCOMPARE(fakeNextcloud.file, localFile());
+}
+
+int main(int argc, char *argv[])
+{
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("de.tordenskjold"));
+    QCoreApplication::setApplicationName(QStringLiteral("sailvault-tests"));
+    SyncTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+
+#include "tst_sync.moc"
