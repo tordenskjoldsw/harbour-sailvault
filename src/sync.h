@@ -144,7 +144,7 @@ private:
     void withUserId(const std::function<void()> &next);
     void download();
     void merge(const QByteArray &data, const QByteArray &etag);
-    void onMerged(bool changed);
+    void onMerged();
     void uploadIfNeeded();
     void upload();
     void createFolders(const QStringList &folders);

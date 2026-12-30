@@ -55,6 +55,10 @@ private slots:
     void init();
     void cleanup();
     void mergesChangesOfBothSides();
+    void savesAnEarlierMergeBeforeItCountsAsSynced();
+    void uploadsAnEditWhoseSaveFailed_data();
+    void uploadsAnEditWhoseSaveFailed();
+    void savesAFailedEditAfterAPasswordReport();
     void aDownloadWaitsForAFileMerge_data();
     void aDownloadWaitsForAFileMerge();
     void aDownloadIsMergedAfterAPasswordReport();
@@ -68,6 +72,9 @@ private:
     QByteArray localFile() const;
     void add(const QString &title);
     void waitUntilSynced();
+    // A file in place of the backup directory keeps saves from working.
+    void breakSaves();
+    void repairSaves();
 
     QScopedPointer<QTemporaryDir> m_directory;
     QScopedPointer<Vault> m_vault;
@@ -162,6 +169,96 @@ void SyncTest::mergesChangesOfBothSides()
     QVERIFY(titles.contains(QStringLiteral("Computer")));
     QVERIFY(titles.contains(QStringLiteral("Phone")));
     QCOMPARE(fakeNextcloud.file, localFile());
+}
+
+void SyncTest::breakSaves()
+{
+    const QString backups = Databases::backupDirectory();
+    QVERIFY(QFile::rename(backups, backups + QStringLiteral("-moved")));
+    QVERIFY(writeFile(backups, "x"));
+}
+
+void SyncTest::repairSaves()
+{
+    const QString backups = Databases::backupDirectory();
+    QVERIFY(QFile::remove(backups));
+    QVERIFY(QFile::rename(backups + QStringLiteral("-moved"), backups));
+}
+
+void SyncTest::savesAnEarlierMergeBeforeItCountsAsSynced()
+{
+    fakeNextcloud.store(withEntry(fakeNextcloud.file, QStringLiteral("Computer")));
+    const QByteArray computerFile = fakeNextcloud.file;
+    breakSaves();
+    m_sync->sync();
+    QTRY_COMPARE_WITH_TIMEOUT(m_sync->state(), Sync::Failed, TimeoutMs);
+    // The merge is in memory now, so this one brings nothing new.
+    m_sync->sync();
+    QCOMPARE(m_sync->state(), Sync::Syncing);
+    QTRY_VERIFY_WITH_TIMEOUT(m_sync->state() != Sync::Syncing, TimeoutMs);
+    QCOMPARE(m_sync->state(), Sync::Failed);
+    QCOMPARE(fakeNextcloud.file, computerFile);
+
+    // What was only in memory is gone; the server still has it.
+    repairSaves();
+    m_vault->lock();
+    QCOMPARE(m_vault->error(), Vault::ChangesDiscarded);
+    m_vault->unlock(Password);
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->state(), Vault::Unlocked, TimeoutMs);
+    waitUntilSynced();
+    add(QStringLiteral("Phone"));
+    waitUntilSynced();
+    const QStringList titles = openElsewhere(fakeNextcloud.file);
+    QVERIFY(titles.contains(QStringLiteral("Computer")));
+    QVERIFY(titles.contains(QStringLiteral("Phone")));
+}
+
+void SyncTest::uploadsAnEditWhoseSaveFailed_data()
+{
+    QTest::addColumn<bool>("onServer");
+    QTest::addColumn<bool>("changedOnServer");
+    QTest::newRow("changed on the server") << true << true;
+    QTest::newRow("unchanged on the server") << true << false;
+    QTest::newRow("missing on the server") << false << false;
+}
+
+void SyncTest::uploadsAnEditWhoseSaveFailed()
+{
+    QFETCH(bool, onServer);
+    QFETCH(bool, changedOnServer);
+    if (changedOnServer)
+        fakeNextcloud.store(withEntry(fakeNextcloud.file, QStringLiteral("Computer")));
+    if (!onServer)
+        fakeNextcloud.file.clear();
+    breakSaves();
+    add(QStringLiteral("Phone"));
+    QVERIFY(m_vault->dirty());
+    repairSaves();
+    m_sync->sync();
+    waitUntilSynced();
+
+    QVERIFY(!m_vault->dirty());
+    const QStringList titles = openElsewhere(fakeNextcloud.file);
+    QCOMPARE(titles.contains(QStringLiteral("Computer")), changedOnServer);
+    QVERIFY(titles.contains(QStringLiteral("Phone")));
+}
+
+void SyncTest::savesAFailedEditAfterAPasswordReport()
+{
+    breakSaves();
+    add(QStringLiteral("Phone"));
+    QVERIFY(m_vault->dirty());
+    repairSaves();
+    fakeNextcloud.holdDownloads = true;
+    m_sync->sync();
+    QTRY_VERIFY_WITH_TIMEOUT(fakeNextcloud.heldDownload, TimeoutMs);
+    // The vault cannot save while the report runs.
+    QVERIFY(m_vault->startPasswordReport());
+    fakeNextcloud.releaseDownload();
+
+    QTRY_COMPARE_WITH_TIMEOUT(m_sync->state(), Sync::Idle, 20000);
+    QVERIFY(!m_vault->dirty());
+    QVERIFY(openElsewhere(fakeNextcloud.file).contains(QStringLiteral("Phone")));
 }
 
 void SyncTest::aDownloadWaitsForAFileMerge_data()
