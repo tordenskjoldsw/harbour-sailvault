@@ -55,6 +55,8 @@ private slots:
     void init();
     void cleanup();
     void mergesChangesOfBothSides();
+    void aDownloadWaitsForAFileMerge_data();
+    void aDownloadWaitsForAFileMerge();
 
 private:
     // Another device: opens file and returns the titles of its entries;
@@ -159,6 +161,44 @@ void SyncTest::mergesChangesOfBothSides()
     QVERIFY(titles.contains(QStringLiteral("Computer")));
     QVERIFY(titles.contains(QStringLiteral("Phone")));
     QCOMPARE(fakeNextcloud.file, localFile());
+}
+
+void SyncTest::aDownloadWaitsForAFileMerge_data()
+{
+    QTest::addColumn<bool>("fileChanges");
+    QTest::newRow("the file brings changes") << true;
+    QTest::newRow("the file brings nothing") << false;
+}
+
+void SyncTest::aDownloadWaitsForAFileMerge()
+{
+    QFETCH(bool, fileChanges);
+    const QString path = m_directory->filePath(QStringLiteral("merge.kdbx"));
+    QVERIFY(writeFile(path, fileChanges ? withEntry(localFile(), QStringLiteral("File"))
+                                        : localFile()));
+    fakeNextcloud.store(withEntry(fakeNextcloud.file, QStringLiteral("Computer")));
+    fakeNextcloud.uploads.clear();
+    fakeNextcloud.holdDownloads = true;
+    m_sync->sync();
+    QTRY_VERIFY_WITH_TIMEOUT(fakeNextcloud.heldDownload, TimeoutMs);
+    add(QStringLiteral("Phone"));
+
+    QSignalSpy finished(m_vault.data(), &Vault::mergeFinished);
+    m_vault->mergeFile(path);
+    QVERIFY(m_vault->merging());
+    fakeNextcloud.releaseDownload();
+    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->busy(), TimeoutMs);
+    waitUntilSynced();
+
+    QCOMPARE(finished.count(), 1);
+    QVERIFY(!m_vault->dirty());
+    QVERIFY(!fakeNextcloud.uploads.isEmpty());
+    // No upload, not even one a later upload corrects, drops the change.
+    for (const QByteArray &upload : fakeNextcloud.uploads)
+        QVERIFY(openElsewhere(upload).contains(QStringLiteral("Computer")));
+    const QStringList titles = openElsewhere(fakeNextcloud.file);
+    QVERIFY(titles.contains(QStringLiteral("Phone")));
+    QCOMPARE(titles.contains(QStringLiteral("File")), fileChanges);
 }
 
 int main(int argc, char *argv[])

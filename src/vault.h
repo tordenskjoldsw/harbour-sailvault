@@ -278,6 +278,8 @@ private:
     void startMerge(const QString &path, MergeTask *task);
     // Runs a lock requested while busy.
     void resumePendingLock();
+    void reportSyncMerge(int status, bool changed);
+    void reportFileMerge(int status, const SvMergeChanges &changes);
     void setDirty(bool dirty);
     void saveSettings() const;
 

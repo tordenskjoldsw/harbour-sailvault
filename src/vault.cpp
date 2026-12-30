@@ -816,38 +816,54 @@ void Vault::startMerge(const QString &path, MergeTask *task)
 void Vault::onMergeOpened(int attempt, int status, qulonglong handle)
 {
     CoreDatabase source(reinterpret_cast<SvDatabase *>(handle));
-    setMerging(false);
+    const bool forSync = m_mergeForSync;
     // A lock requested meanwhile wins over the merge.
-    if (attempt == m_attempt && m_state == Unlocked && m_pendingLock == PendingLock::None) {
-        SvMergeChanges changes{0, 0, 0, 0, false};
-        if (status == SV_OK) {
-            m_clipboard.keepCopiedValue();
-            status = sv_database_merge(m_database.get(), source.get(), &changes);
-        }
-        const bool changed = changes.added || changes.modified || changes.moved
-            || changes.deleted || changes.metadata;
-        if (m_mergeForSync) {
-            if (status != SV_OK) {
-                emit syncMergeFailed(errorFor(status));
-            } else {
-                if (changed)
-                    commitChange();
-                emit syncMergeFinished(changed);
-            }
-        } else if (status == SV_INVALID_CREDENTIALS) {
-            emit mergeNeedsPassword();
-        } else if (status != SV_OK) {
-            emit mergeFailed(errorFor(status));
-        } else {
-            m_mergedPath = m_mergePath;
-            if (changed)
-                commitChange();
-            emit mergeFinished(static_cast<int>(changes.added), static_cast<int>(changes.modified),
-                               static_cast<int>(changes.moved), static_cast<int>(changes.deleted));
-        }
+    const bool wanted = attempt == m_attempt && m_state == Unlocked
+        && m_pendingLock == PendingLock::None;
+    SvMergeChanges changes{0, 0, 0, 0, false};
+    if (wanted && status == SV_OK) {
+        m_clipboard.keepCopiedValue();
+        status = sv_database_merge(m_database.get(), source.get(), &changes);
     }
     source.reset();
+    const bool changed = changes.added || changes.modified || changes.moved || changes.deleted
+        || changes.metadata;
+    // The end of the merge is announced only after its save started and its
+    // result was reported: a listener may start the next task at once, which
+    // would read the database during the merge or keep the save from
+    // starting.
+    m_merging = false;
+    if (wanted) {
+        if (changed)
+            commitChange();
+        if (forSync)
+            reportSyncMerge(status, changed);
+        else
+            reportFileMerge(status, changes);
+    }
+    emit mergingChanged();
     resumePendingLock();
+}
+
+void Vault::reportSyncMerge(int status, bool changed)
+{
+    if (status == SV_OK)
+        emit syncMergeFinished(changed);
+    else
+        emit syncMergeFailed(errorFor(status));
+}
+
+void Vault::reportFileMerge(int status, const SvMergeChanges &changes)
+{
+    if (status == SV_INVALID_CREDENTIALS) {
+        emit mergeNeedsPassword();
+    } else if (status != SV_OK) {
+        emit mergeFailed(errorFor(status));
+    } else {
+        m_mergedPath = m_mergePath;
+        emit mergeFinished(static_cast<int>(changes.added), static_cast<int>(changes.modified),
+                           static_cast<int>(changes.moved), static_cast<int>(changes.deleted));
+    }
 }
 
 bool Vault::startPasswordReport()
