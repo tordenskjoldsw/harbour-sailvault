@@ -173,6 +173,10 @@ The phone holds the primary copy, so a writer bug can destroy real data.
 - If the remote file changed, download it, merge (UUID, then
   `LastModificationTime`, history union, `LocationChanged`, apply
   `DeletedObjects`), save locally, then upload
+- Only the saved file is uploaded, so a change that is only in memory, also
+  after a failed save, is saved first; if that fails, the sync fails
+- The ETag and digest of the last sync belong to one stored database and are
+  dropped when it is deleted or a new one takes its name
 - The Nextcloud app password (revocable, but valid for all files of the
   account) is stored in an entry of the database (section 14)
 - Known limit: if KeePassXC saves on the PC while the Nextcloud desktop
