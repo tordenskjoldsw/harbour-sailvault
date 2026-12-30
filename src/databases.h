@@ -34,6 +34,9 @@ public:
     static QString databasePath(const QString &name);
     static QString keyFilePath(const QString &name);
     static QString backupDirectory();
+    static QString settingsPath();
+    // The settings group with the state of the last sync of name.
+    static QString syncSettingsGroup(const QString &name);
     // Prepares storing a new database under name: creates the directories
     // and removes a key file an interrupted add left without its database.
     // Returns StatusFileExists when the name is taken.

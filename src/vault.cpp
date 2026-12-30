@@ -5,7 +5,6 @@
 #include <QDateTime>
 #include <QFile>
 #include <QSettings>
-#include <QStandardPaths>
 #include <QThreadPool>
 #include <QVector>
 
@@ -15,12 +14,6 @@
 #include "vaulttasks.h"
 
 namespace {
-
-QString settingsPath()
-{
-    return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
-        + QStringLiteral("/settings.ini");
-}
 
 // An entry of a password report, from its rated or its excluded list; empty
 // when the report has no such entry.
@@ -150,7 +143,7 @@ Vault::Vault(QObject *parent)
     , m_unlockCancelled(std::make_shared<std::atomic_bool>(false))
     , m_reportCancelled(std::make_shared<std::atomic_bool>(false))
 {
-    const QSettings settings(settingsPath(), QSettings::IniFormat);
+    const QSettings settings(Databases::settingsPath(), QSettings::IniFormat);
     const QString name = settings.value(QStringLiteral("databaseName")).toString();
     if (Databases::exists(name))
         m_databaseName = name;
@@ -1033,7 +1026,7 @@ void Vault::clearSource()
 
 void Vault::saveSettings() const
 {
-    QSettings settings(settingsPath(), QSettings::IniFormat);
+    QSettings settings(Databases::settingsPath(), QSettings::IniFormat);
     settings.setValue(QStringLiteral("databaseName"), m_databaseName);
     settings.remove(QStringLiteral("databasePath"));
     settings.remove(QStringLiteral("keyFilePath"));

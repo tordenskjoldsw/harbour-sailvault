@@ -4,7 +4,6 @@
 #include <QDesktopServices>
 #include <QNetworkConfigurationManager>
 #include <QSettings>
-#include <QStandardPaths>
 #include <QStringList>
 #include <QTimer>
 
@@ -18,12 +17,6 @@ namespace {
 // Saves come in bursts while editing; one sync covers them.
 const int SaveDelayMs = 2000;
 const int MaxAttempts = 3;
-
-QString settingsPath()
-{
-    return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
-        + QStringLiteral("/settings.ini");
-}
 
 // Only https: the app password must never travel in the clear.
 QUrl serverUrl(const QString &text)
@@ -183,7 +176,7 @@ bool Sync::takeConfirmationRequest()
 
 void Sync::confirm(const QByteArray &digest)
 {
-    QSettings settings(settingsPath(), QSettings::IniFormat);
+    QSettings settings(Databases::settingsPath(), QSettings::IniFormat);
     settings.beginGroup(settingsGroup());
     settings.setValue(QStringLiteral("confirmed"), digest.toHex());
     m_confirmationRequested = false;
@@ -191,7 +184,7 @@ void Sync::confirm(const QByteArray &digest)
 
 bool Sync::confirmed() const
 {
-    QSettings settings(settingsPath(), QSettings::IniFormat);
+    QSettings settings(Databases::settingsPath(), QSettings::IniFormat);
     settings.beginGroup(settingsGroup());
     return !m_configuration.isEmpty()
         && QByteArray::fromHex(settings.value(QStringLiteral("confirmed")).toByteArray())
@@ -313,7 +306,7 @@ void Sync::updateConfigured()
 
 QString Sync::settingsGroup() const
 {
-    return QStringLiteral("sync-") + m_vault->databaseName();
+    return Databases::syncSettingsGroup(m_vault->databaseName());
 }
 
 bool Sync::loadAccount()
@@ -344,7 +337,7 @@ bool Sync::loadAccount()
         // nothing about it.
         m_remote = remote;
         m_userId.clear();
-        QSettings settings(settingsPath(), QSettings::IniFormat);
+        QSettings settings(Databases::settingsPath(), QSettings::IniFormat);
         settings.beginGroup(settingsGroup());
         const bool same = settings.value(QStringLiteral("remote")).toString() == remote;
         m_etag = same ? settings.value(QStringLiteral("etag")).toByteArray() : QByteArray();
@@ -361,7 +354,7 @@ bool Sync::loadAccount()
 
 void Sync::remember()
 {
-    QSettings settings(settingsPath(), QSettings::IniFormat);
+    QSettings settings(Databases::settingsPath(), QSettings::IniFormat);
     settings.beginGroup(settingsGroup());
     settings.setValue(QStringLiteral("remote"), m_remote);
     settings.setValue(QStringLiteral("etag"), m_etag);

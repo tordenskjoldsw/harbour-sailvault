@@ -75,6 +75,17 @@ QString Databases::backupDirectory()
     return dataDirectory(QStringLiteral("backups"));
 }
 
+QString Databases::settingsPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+        + QStringLiteral("/settings.ini");
+}
+
+QString Databases::syncSettingsGroup(const QString &name)
+{
+    return QStringLiteral("sync-") + name;
+}
+
 int Databases::claim(const QString &name)
 {
     if (!isValidName(name))
