@@ -85,8 +85,9 @@ Lessons from the Bitwarden clients (desk research 2026-10-03), still valid:
 - Background or scheduled sync (Harbour allows no background services)
 - Bitwarden/Vaultwarden server sync (import only)
 - KDBX 3.x writing; KeePass 1.x (KDB) files
-- YubiKey challenge-response unlock, unless the NFC test planned for
-  January 2027 shows a practical path (section 14)
+- A hardware key over USB (no Sailjail permission for it), setting a
+  hardware key up or removing it (done in KeePassXC), and KDBX 3.1 files
+  with a hardware key. Over NFC see section 14.
 - Passkey provider; Android AppSupport integration
 - TOTP code generation: password and second factor in one app turn 2FA into
   a single factor for anyone who gets the database and the master password.
@@ -153,6 +154,12 @@ The phone holds the primary copy, so a writer bug can destroy real data.
 - Keep the last 3 versions as backups in the app's private data directory
   (`~/.local/share/de.tordenskjold/sailvault/backups/`), never next to the
   database; delete them when the master password or key file changes
+- On the branch `feature/nfc`: next to the three, keep the version the last
+  unlock really opened (`<name>-opened.kdbx`), written at the first save
+  after that unlock in addition to the usual backup, and replaced only
+  after a later unlock proved a newer file. It can be restored from the
+  database list; the file a restore replaces is kept once, so a restore
+  can be undone
 - Every edit pushes the previous state into entry history and updates
   `LastModificationTime`; deletes go to the recycle bin by default
 - Hard deletes write `DeletedObjects`; moves set `LocationChanged`
@@ -642,18 +649,96 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   HOTP (its counter clashes with the sync), and a separate decision on
   scanning QR codes, which needs the `Camera` permission.
 - Hardware key over NFC (raised 2026-12-29): whether SailVault supports
-  KeePassXC's challenge-response (HMAC-SHA1) with a YubiKey. Decided after
-  a test on the Jolla Phone, planned for January 2027.
-  Checked 2026-12-29: the Harbour validator allows the Sailjail permission
-  `NFC`, which opens the D-Bus API of the system's NFC daemon. Unverified:
-  that a sandboxed app can exchange the needed commands with a YubiKey.
-  Known cost: KeePassXC draws a new KDF seed on every KDBX 4 save and
-  challenges the key with it (`Kdbx4Writer.cpp`, `CompositeKey.cpp`), so
-  every save needs the key at the phone, and SailVault saves after each
-  change.
+  KeePassXC's challenge-response (HMAC-SHA1) with a YubiKey. Implemented
+  on the branch `feature/nfc` (2026-12-31), reviewed twice and tested on
+  the phone; not released, and the release is not decided.
+  Verified on the Jolla Phone (2026-12-31, Sailfish OS 5.2, nfcd 1.2.6,
+  daemon interface version 5, YubiKey 5C NFC with firmware 5.8.0):
+  - A sandboxed test app with the Sailjail permission `NFC` alone got 5 of
+    5 right answers in one contact, about 25 ms each, through the D-Bus API
+    of the NFC daemon (`IsoDep.Transmit`). A slot that asks for a touch
+    over USB answers over NFC without one. The Harbour validator accepts
+    the permission.
+  - With the app in its first state (answers for 20 later saves prepared
+    at the unlock): adding a database, unlocking, saving without the key
+    while answers were prepared, PIN plus key, cancel at the key prompt
+    (the PIN is still offered), a wrong PIN (asks for master password and
+    key). A database without a hardware key opens as before.
+  - `tools/check-hardware-key.sh` passed in both directions with the real
+    key in the computer and KeePassXC 2.8.0.
+  - With the key at every save (same day): saving a new entry, restoring
+    the last opened version and bringing the replaced one back, and the
+    sync with a database that has a key. An entry added in KeePassXC
+    arrived on the phone after the key was held to it; after "Cancel" at
+    that prompt, "Sync now" with the key brought the next one. KeePassXC
+    opened the file the phone had uploaded.
+  - A lock by hand with unsaved changes asks whether to save them first
+    or to discard them.
+  - The automatic lock in the background discards unsaved changes, and
+    the unlock page says so, also after the app was closed and started.
+  - `tools/run-quick-unlock-residue.sh --device`: all 24 cases passed.
+  What KeePassXC does (source read 2026-12-31, `CompositeKey.cpp`,
+  `Kdbx4Writer.cpp`, `YubiKeyInterfacePCSC.cpp`): in KDBX 4 the challenge
+  is the KDF seed, padded to 64 bytes, and the SHA-256 of the 20-byte
+  answer ends the composite key, after password and key file. It draws a
+  new seed on every save and asks the key each time. KeePassDX does the
+  same and advises to turn automatic saving off.
+  The implementation:
+  - The key at every save (2026-12-31), as in KeePassXC. The first state
+    had one contact answer 20 seeds for later saves, kept in memory; that
+    was removed again, because KeePassXC has no such supply and it put
+    answers for files not yet written into memory. One contact covers one
+    action: a merge or sync that opens a changed copy and saves, or adding
+    a file that is rewritten, asks once. No answer outlives its action.
+  - SailVault saves after each change, so each change asks for the key.
+    "Not now" keeps the change in memory; further changes do not ask
+    again, the list shows "Not saved", and "Save" asks for the key, so
+    several changes can be saved with one contact. A lock by hand with
+    unsaved changes offers to save first. The automatic lock and quitting
+    cannot wait and discard them; the unlock page says so.
+  - Changes the app makes by itself (removing PIN settings that do not
+    count, sync settings taken over) wait for the next save of the user
+    instead of asking for the key.
+  - A wrong answer cannot be noticed at a save: the core has no way to
+    check it without the key's secret, and the file it encrypts opens only
+    with that answer. Guards: the challenge for the device is asked first
+    and last and the challenge of the save twice, and a request whose
+    pairs differ is refused; the version an unlock really opened is kept
+    outside the backup rotation until a later unlock proves a newer one,
+    for every database, and can be restored from the database list. It is
+    written in addition to the usual backup, so the rotation of three
+    fills as before.
+  - The slot (2 by default, 1 selectable) is remembered per database in the
+    settings of the app; KDBX does not name it. Nothing else is stored.
+  - A database with the key alone opens (decision of 2026-12-29 below).
+    Setting a key up, changing or removing it is left to KeePassXC, as the
+    app cannot change credentials at all. New databases have none.
+  - KDBX 3.1 with a hardware key is refused with a message: KeePassXC uses
+    another scheme there, which could not be checked against a real file.
+  - Quick unlock: PIN and key together (decided, see below). The ticket holds
+    what password and key file add; the seal of the stored settings comes
+    from a key the hardware key takes part in (its answer to a challenge
+    derived from the phone's `device-secret`), so the settings test a
+    guessed password no better than the file. A database with the key
+    alone takes no PIN.
+  - New Sailjail permission `NFC`, used only while the app waits for a key.
+  Open: whether the automatic lock may save unsaved changes with the seed
+  and answer of the current file instead of discarding them. Not built:
+  no key would be needed and nothing would be lost, but that one save
+  keeps the seed, and KeePassXC never saves without the key; at a lock it
+  asks "Save changes?" (Save, Discard, Cancel). Until decided, a lock by
+  hand asks in the same way and the automatic lock discards and says so.
+  Also open: the port of `core/src/kdbx/` to SailFactor.
 
 Decided:
 
+- Quick unlock and hardware key (2026-12-31): a database with a hardware
+  key reopens with PIN and key together, a database without one with the
+  PIN alone, and a database protected by the key alone takes no PIN. This
+  is the rule of KeePassXC 2.8.0 (source checked 2026-12-31): its quick
+  unlock stores the key parts and the slot (`CompositeKey::serialize`,
+  `ChallengeResponseKey::serialize`) and challenges the hardware key again
+  when it rebuilds the key (`rawKey` with the seed).
 - Quick unlock with a PIN (2026-12-30), on top of the convenience unlock
   decision of 2026-10-04 below. Off by default, turned on per database in
   the settings. A PIN has at least 6 digits and no simple pattern such as

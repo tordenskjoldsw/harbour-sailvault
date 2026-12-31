@@ -21,6 +21,8 @@ device yet.
 | Secret of this phone for the PIN | `~/.local/share/de.tordenskjold/sailvault/device-secret`, random, unencrypted, owner-only permissions; opens nothing by itself |
 | Clipboard content | The system clipboard, for up to 30 seconds after a copy |
 | Backups | `~/.local/share/de.tordenskjold/sailvault/backups/`: the three newest versions the app replaced, encrypted like the database |
+| Kept versions (branch `feature/nfc`) | Same directory: the version the last unlock opened (`<name>-opened.kdbx`) and the file the last restore replaced (`<name>-replaced.kdbx`), one each per database, encrypted like the database, without a time limit, removed with the database |
+| Slot of the hardware key per database, and a mark that a database had unsaved changes (branch `feature/nfc`) | `settings.ini`; a number and a flag, no content, no secret |
 | Name of the last database, ETag and file digest of the last sync | `~/.config/de.tordenskjold/sailvault/settings.ini` (no secrets) |
 | Nextcloud app password, server, login name, path, pinned certificate | The entry "Nextcloud sync (SailVault)" of the database, encrypted like every entry; in RAM while a sync runs, also in Qt buffers that cannot be wiped |
 | Copy of the database on Nextcloud | The user's Nextcloud, encrypted like the database |
@@ -56,8 +58,9 @@ Rust core                 KDBX4 parsing and writing, KDF, encryption, search
   zeroized by `sv_string_free`.
 - QML never holds the database. It receives what is on screen.
 - The app runs in the Sailjail sandbox with the permissions `Documents`,
-  `Downloads`, `RemovableMedia` and `Internet`. Only the sync uses the
-  network. The app reads only the files picked in the file picker.
+  `Downloads`, `RemovableMedia`, `Internet` and `NFC`. Only the sync uses
+  the network. The app reads only the files picked in the file picker. NFC
+  is used only while the app waits for a hardware key.
 
 ## Attackers and protections
 
@@ -75,6 +78,8 @@ Protected:
   through the same descriptor) and renames it over the original; the
   previous file goes to the backups, encrypted as it was. A version another
   program had written is kept as a separate backup outside the rotation.
+  The version an unlock really opened is kept too, outside the rotation,
+  until a later unlock proved a newer one (branch `feature/nfc`).
 - `/home` is LUKS-encrypted on the Jolla Phone (checked on 5.2.0.18), which
   protects the files while the phone is off.
 
@@ -88,6 +93,10 @@ Limits:
 - A key file kept on the phone next to the database adds no protection
   against someone who has the phone's files. It protects a copy of the
   database that leaves the phone without it.
+- The kept version of the last unlock has no time limit: like a backup
+  it can hold entries that were removed for good since, and earlier
+  passwords, until the first save after a later unlock replaces it. The
+  same holds for the file a restore replaced, until the next restore.
 - Backups are protected by the credentials in effect when they were
   written. A later credential change does not re-protect them; deleting
   them on a credential change is planned (`PLAN.md`, section 7).
@@ -156,8 +165,11 @@ Protected:
   these keys.
 - A setting sealed with an earlier password or KDF would be such a faster
   test when the earlier one was weaker. The app removes it and saves right
-  after the unlock that finds it. Copies from before still hold it: backups
-  until newer ones replace them, backups marked as changed elsewhere until
+  after the unlock that finds it; for a database with a hardware key the
+  removal waits in memory for the next save, which needs the key, and is
+  repeated after each unlock until then. Copies from before still hold it:
+  backups until newer ones replace them, the kept version of the last
+  unlock until a later one replaces it, backups marked as changed elsewhere until
   the database is deleted, saved copies and older versions on Nextcloud
   until someone deletes them.
 - SailVault's merge never takes this setting from another copy, and adding
@@ -188,6 +200,98 @@ Limits:
   the previous PIN applies again after the next unlock with the master
   password, like any change that was discarded. The app says so when
   turning the PIN off could not be saved.
+
+#### Hardware key (YubiKey over NFC, branch `feature/nfc`, not released)
+
+A database that KeePassXC protected with a YubiKey (HMAC-SHA1
+challenge-response) needs the key's answer to the KDF seed of the file,
+next to password and key file. The key's secret never leaves the key.
+Every save draws a new seed and asks the key, as KeePassXC does.
+
+Protected:
+
+- A copy of the file and the master password are not enough: the answer
+  for its seed is missing, and nothing on the phone's storage holds one.
+  The app stores only which slot of the key a database uses.
+- While the database is unlocked the core holds the answer for the current
+  file, as KeePassXC does, and no answer for a file not yet written. An
+  answer asked for a save is used by the action it was asked for (a save,
+  or a merge or sync with its save) and wiped at its end.
+  `tools/run-quick-unlock-residue.sh` searches the memory of a locked
+  process for the answers, the hashed password and the key file key.
+- Every request gets all its answers in one contact with one key. The core
+  asks the challenge derived from the phone's `device-secret` first and
+  last and the challenge of a save twice, and refuses a request whose
+  answers differ; a save with a key other than the one that opened the
+  database is refused.
+- With the quick unlock the PIN replaces password and key file only; the
+  key is asked again. An NFC failure does not use up the PIN's attempt.
+- Everything from the NFC daemon is checked: reply types, object paths,
+  list sizes, the answer's length (20 bytes) and status (90 00), with time
+  limits on every call and on the whole wait.
+- The app acquires the tag for the contact, so another app cannot talk to
+  the key in between.
+
+Not protected:
+
+- **A wrong answer at a save is not noticed.** The core cannot check an
+  answer without the key's secret. It verifies each new file by decrypting
+  it, but with the same answer it encrypted with, so a file made with a
+  wrong answer passes and does not open with the key. Asking the challenge
+  twice catches a fault of one transmission; a key or reader that answers
+  wrongly both times would not be caught, and each further save would push
+  a good backup out of the rotation of three. For that the version an
+  unlock really opened is kept outside the rotation until a later unlock
+  proves a newer one, and can be restored from the database list; what
+  was changed since that unlock is lost then. The sync can upload such a
+  file before anyone notices: other devices then cannot open the copy on
+  Nextcloud until this phone, after the restore, uploads again; Nextcloud's
+  own file versions help if they are on.
+- **Unsaved changes.** A change waits in memory until the key was held to
+  the phone. The automatic lock and quitting discard what was not saved,
+  and the unlock page says so at the next start. A lock by hand asks
+  first (save with the key, keep open, or discard); until the choice the
+  database stays open, and the automatic lock still applies.
+- **Adding a database with a hardware key.** PIN settings from elsewhere
+  are removed before the copy is stored, which is a save with an answer
+  nobody has proven yet. The file as it was opened is therefore kept as
+  the version of the last unlock, and it still holds those settings until
+  a later unlock is followed by a save.
+- **After a restore.** The restored file is older than the copy on
+  Nextcloud. If that copy is one the key does not open, the sync stops
+  with "other credentials" until the file on the server is renamed or
+  removed; then the phone uploads its own.
+- **The radio link is not encrypted.** Challenges and answers travel in the
+  clear between phone and key, as with every NFC reader. Someone who
+  records a contact gets the answer for that one file, without the
+  password.
+- **No touch over NFC.** A slot that asks for a touch over USB answers
+  over NFC without one, so anyone who gets an NFC reader close to the key
+  can ask it for answers to challenges of their choice, such as the seed
+  of a copy of the file they hold.
+- **Other apps with the NFC permission.** While the key lies at the phone
+  outside our contact, before or after it, another sandboxed app with the
+  `NFC` permission can ask the key in the same way, or hold the tag so
+  that SailVault gets no answer. It still lacks the password.
+- **Copies the app cannot wipe.** An answer passes through the NFC daemon
+  (`nfcd`, a system service), the D-Bus daemon and the D-Bus library inside
+  the app before the bridge hands it to the core. The bridge wipes the
+  reply it holds; the other copies are freed without zeroing. The password
+  or PIN stays in a bridge buffer while the app waits for the key, at most
+  3 minutes, and is wiped then; a password typed to merge a file with its
+  own credentials likewise.
+- **The PIN with a hardware key.** The ticket holds the hashed password
+  and the key file key, encrypted with the PIN's key. Someone who reads
+  the memory of the locked app can decrypt it with each possible PIN, one
+  Argon2 run each, and gets one candidate hash of the password per PIN: a
+  password weak enough to be guessed confirms the PIN without the
+  database's KDF and without the key. The ticket of a database without a
+  hardware key has the same property. And someone who recorded the key's
+  answer for the current file earlier can test PINs against the file. The
+  database still needs the key's answer to open.
+- **The key alone.** A database without password and key file opens for
+  whoever has the key and the file. SailVault opens such databases but
+  gives them no PIN.
 
 ### 3. Other apps on the same phone
 
@@ -418,7 +522,8 @@ Limits:
   there. A changed password therefore remains in the database, encrypted,
   until the history is trimmed or the entry is removed for good. An
   attachment leaves the file once no entry or history item refers to it.
-  Backups keep earlier versions until they rotate out.
+  Backups keep earlier versions until they rotate out; the kept version of
+  the last unlock stays until a later unlock is followed by a save.
 
 ## Out of scope
 

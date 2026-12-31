@@ -30,6 +30,12 @@ The screenshots show a demo database with made-up data.
 - Open KDBX 4.0 and 4.1 databases with a master password, a key file or
   both. Supports AES-256, ChaCha20 and Twofish, and AES-KDF, Argon2d and
   Argon2id.
+- Open databases that KeePassXC protected with a YubiKey
+  (challenge-response), with the key held to the back of the phone over
+  NFC. As in KeePassXC the key is needed for unlocking and for every
+  save; several changes can wait and be saved with one contact. Setting a
+  key up is done in KeePassXC; USB keys and KDBX 3.1 files with a key are
+  not supported.
 - Add older KDBX 3.1 databases: SailVault stores them as KDBX 4 with the
   stronger Argon2id key derivation, and KeePassXC opens them as before.
   The original file stays unchanged.
@@ -98,11 +104,14 @@ full master password every time; a quick unlock with a PIN is optional.
   open.
 - Every save goes to a temporary file, is decrypted again to verify it and
   only then replaces the database. The last three versions are kept as
-  backups in the app's private directory.
+  backups in the app's private directory. Next to them SailVault keeps
+  the version the last unlock opened, which can be restored from the
+  database list.
 - Databases and key files live in SailVault's private directory, which
   other sandboxed apps cannot read. The sandbox gives SailVault access to
-  Documents, Downloads, memory cards and the internet, and nothing else;
-  it uses them to add files, save copies, read imports and sync.
+  Documents, Downloads, memory cards, the internet and NFC, and nothing
+  else; it uses them to add files, save copies, read imports, sync and
+  ask a hardware key.
 - Sync uses https only. A self-signed server certificate is accepted only
   after you confirmed its fingerprint, and then only that certificate. The
   Nextcloud app password is stored in the database itself, as the entry
