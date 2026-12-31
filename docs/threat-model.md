@@ -143,24 +143,27 @@ Protected:
   attempt and at the time limit; if the phone sleeps then, within a minute
   after it wakes up.
 - The key derived from the PIN is stored in the database, sealed with a key
-  from the composite key, the database's own KDF and a random secret that
-  only this phone keeps. A copy of the database, for example on Nextcloud,
-  does not give away the PIN, even with the master password. Copies of that text can
-  stay in buffers that are not wiped (see the known limits). They do not
-  open the encrypted key, and testing a guessed master password or PIN
-  against them costs one run of that KDF, as with the file. The app opens
+  from the composite key, the database's own KDF and a random secret in a
+  file outside the database that the app never uploads or copies. A copy of
+  the database, for example on Nextcloud, does not give away the PIN, even
+  with the master password. Copies of the sealed text can stay in buffers
+  that are not wiped (see the known limits). They do not open the encrypted
+  key, and testing a guessed master password or PIN against them needs that
+  secret and one run of the KDF. The app opens
   the setting in the background after an unlock; a lock waits for that, as
   for a running save. `tools/run-quick-unlock-residue.sh` searches the
   memory of a process that locked a database this way and finds none of
   these keys.
 - A setting sealed with an earlier password or KDF would be such a faster
   test when the earlier one was weaker. The app removes it and saves right
-  after the unlock that finds it. Backups from before still hold it until
-  newer ones replace them.
+  after the unlock that finds it. Copies from before still hold it: backups
+  until newer ones replace them, backups marked as changed elsewhere until
+  the database is deleted, saved copies and older versions on Nextcloud
+  until someone deletes them.
 - SailVault's merge never takes this setting from another copy, and adding
   a database removes it, valid or not, before the copy is stored. A setting
-  that another program merged in counts only if that database had the same
-  credentials.
+  that another program merged in counts only if it was made on this phone
+  and that database had the same credentials.
 
 Limits:
 
@@ -177,7 +180,8 @@ Limits:
   password and is freed without being wiped (see the known limits). Code
   that reads the memory may find it.
 - Whoever has the master password, the database and the secret of the
-  phone, so access to the app's private files, can guess the PIN. That
+  phone, so access to the app's private files, can guess the PIN. A backup
+  of the phone that includes the app's data holds both files. That
   matters where the PIN is used elsewhere, so the app advises against that
   and against the phone's own code.
 - When a change to the PIN cannot be saved, or the app closes before it is,
