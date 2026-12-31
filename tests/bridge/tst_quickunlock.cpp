@@ -11,6 +11,8 @@
 #include <QThreadPool>
 #include <QtTest>
 
+#include <csignal>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -39,6 +41,17 @@ QByteArray readFile(const QString &path)
 {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// Writes past this size fail, as on a full disk.
+bool limitFileSize(rlim_t bytes)
+{
+    std::signal(SIGXFSZ, SIG_IGN);
+    rlimit limit;
+    if (::getrlimit(RLIMIT_FSIZE, &limit) != 0)
+        return false;
+    limit.rlim_cur = qMin(bytes, limit.rlim_max);
+    return ::setrlimit(RLIMIT_FSIZE, &limit) == 0;
 }
 
 // What keepassxc-cli prints, with these lines as its input.
@@ -109,6 +122,7 @@ private slots:
     void aCopyWithoutThePhoneHasNoPin();
     void aDamagedDeviceSecretIsReplaced();
     void anUnreadableDeviceSecretKeepsTheSettings();
+    void failedSavesKeepTheBackups();
 
 private:
     void waitFor(Vault::State state);
@@ -767,6 +781,43 @@ void QuickUnlockTest::anUnreadableDeviceSecretKeepsTheSettings()
     QVERIFY(QFile::rename(aside, path));
     unlock(Password);
     QCOMPARE(m_vault->quickUnlockHours(), 6);
+}
+
+void QuickUnlockTest::failedSavesKeepTheBackups()
+{
+    enable(6);
+    for (int i = 0; i < 3; ++i) {
+        QVariantMap fields;
+        fields.insert(QStringLiteral("Title"), QString::number(i));
+        QVERIFY(m_vault->addEntry(QString(), fields));
+        waitForSave();
+    }
+    m_vault->lock();
+    const QDir backups(Databases::backupDirectory());
+    const QStringList before = backups.entryList(QDir::Files, QDir::Name);
+    QCOMPARE(before.size(), 3);
+    const QByteArray content = readFile(Databases::databasePath(Name));
+
+    // Without the secret, every unlock saves to remove the settings.
+    QVERIFY(QFile::remove(Databases::deviceSecretPath()));
+    QSignalSpy failed(m_vault.data(), &Vault::saveFailed);
+    QVERIFY(limitFileSize(1000));
+    for (int i = 1; i <= 3; ++i) {
+        unlock(Password);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), i, TimeoutMs);
+        m_vault->lock();
+        waitFor(Vault::Locked);
+    }
+    QVERIFY(limitFileSize(RLIM_INFINITY));
+    QCOMPARE(readFile(Databases::databasePath(Name)), content);
+    QCOMPARE(backups.entryList(QDir::Files, QDir::Name), before);
+
+    unlock(Password);
+    waitForSave();
+    const QStringList after = backups.entryList(QDir::Files, QDir::Name);
+    QCOMPARE(after.mid(0, 2), before.mid(1));
+    QCOMPARE(after.size(), 3);
+    QCOMPARE(readFile(backups.filePath(after.last())), content);
 }
 
 QTEST_MAIN(QuickUnlockTest)

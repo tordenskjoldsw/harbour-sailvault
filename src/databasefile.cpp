@@ -22,14 +22,6 @@ namespace {
 
 const int BackupsToKeep = 3;
 
-bool writeAndSync(QFile &file, const QByteArray &data)
-{
-    if (file.write(data) != data.size() || !file.flush() || ::fsync(file.handle()) != 0)
-        return false;
-    file.close();
-    return file.error() == QFile::NoError;
-}
-
 // Makes a rename or a new file durable: the directory entry is synced too.
 bool syncDirectory(const QString &path)
 {
@@ -108,9 +100,17 @@ QRegularExpression backupPattern(const QString &databasePath, bool withChangedEl
                                                             : QString()));
 }
 
+// One name for each database, so the next backup replaces what a crash left.
+QString temporaryBackupPath(const QString &databasePath, const QDir &backupDir)
+{
+    return backupDir.filePath(QFileInfo(databasePath).completeBaseName()
+                              + QStringLiteral(".sailvault-tmp"));
+}
+
 // Backups are named after the database with a UTC timestamp, so sorting by
 // name sorts by age. A version another program wrote is replaced without a
-// merge, so its backup is marked and stays out of the rotation.
+// merge, so its backup is marked and stays out of the rotation. A backup gets
+// its name once it is complete: a partial one would push out a good one.
 bool backUp(const QString &databasePath, const QByteArray &current, const QString &backupDir,
             bool changedElsewhere)
 {
@@ -121,10 +121,14 @@ bool backUp(const QString &databasePath, const QByteArray &current, const QStrin
     const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
     const QString suffix = changedElsewhere ? QStringLiteral("-changed-elsewhere.kdbx")
                                             : QStringLiteral(".kdbx");
-    QFile backup(dir.filePath(base + QLatin1Char('-') + stamp + suffix));
-    if (!backup.open(QIODevice::WriteOnly | QIODevice::Truncate) || !writeAndSync(backup, current))
+    const QString backupPath = dir.filePath(base + QLatin1Char('-') + stamp + suffix);
+    const QString tempPath = temporaryBackupPath(databasePath, dir);
+    if (!writeTemporary(tempPath, S_IRUSR | S_IWUSR, current)
+        || ::rename(QFile::encodeName(tempPath).constData(),
+                    QFile::encodeName(backupPath).constData()) != 0) {
+        QFile::remove(tempPath);
         return false;
-    backup.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    }
 
     QStringList backups = dir.entryList(QDir::Files, QDir::Name)
                               .filter(backupPattern(databasePath, false));
@@ -261,5 +265,6 @@ bool removeBackups(const QString &databasePath, const QString &backupDir)
     const QStringList backups = dir.entryList(QDir::Files).filter(backupPattern(databasePath, true));
     for (const QString &backup : backups)
         removed = dir.remove(backup) && removed;
-    return removed;
+    const QString tempPath = temporaryBackupPath(databasePath, dir);
+    return (!QFile::exists(tempPath) || QFile::remove(tempPath)) && removed;
 }
