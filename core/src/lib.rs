@@ -6,4 +6,7 @@ pub mod password;
 pub mod quick_unlock;
 mod random;
 mod secret;
+#[cfg(test)]
+#[path = "../tests/support/software_key.rs"]
+mod software_key;
 pub mod strength;

@@ -14,9 +14,13 @@ pub enum KdbxError {
     UnsupportedKdf,
     KdfParametersOutOfRange,
     InvalidKeyFile,
-    /// Wrong password or key file: the KDBX 4 header HMAC or the KDBX 3
-    /// start bytes do not match.
+    /// Wrong password, key file or answer of the hardware key: the KDBX 4
+    /// header HMAC or the KDBX 3 start bytes do not match.
     InvalidCredentials,
+    /// The step needs an answer the hardware key has not given yet.
+    KeyRequired,
+    /// A request to the hardware key that does not fit its use.
+    HardwareKey(&'static str),
     HeaderCorrupted,
     PayloadCorrupted,
     DecryptionFailed,
@@ -54,7 +58,9 @@ impl fmt::Display for KdbxError {
                 f.write_str("key derivation parameters are outside the accepted range")
             }
             Self::InvalidKeyFile => f.write_str("invalid key file"),
-            Self::InvalidCredentials => f.write_str("wrong password or key file"),
+            Self::InvalidCredentials => f.write_str("wrong password, key file or hardware key"),
+            Self::KeyRequired => f.write_str("the hardware key is needed"),
+            Self::HardwareKey(reason) => write!(f, "hardware key: {reason}"),
             Self::HeaderCorrupted => f.write_str("header is corrupted"),
             Self::PayloadCorrupted => f.write_str("database content is corrupted"),
             Self::DecryptionFailed => f.write_str("decryption failed"),

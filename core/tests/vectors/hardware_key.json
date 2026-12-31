@@ -1,0 +1,127 @@
+{
+  "generator": "tools/gen-hardware-key-vectors.py",
+  "device_secret": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "device_challenge": "a016be04cf389e87a622f262210f48ac8da1032a0513882186f9ef7a4e66a8b92020202020202020202020202020202020202020202020202020202020202020",
+  "cases": [
+    {
+      "name": "password",
+      "secret": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "password": "sailvault-fixture",
+      "key_file": null,
+      "seed": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b",
+      "challenge": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b2020202020202020202020202020202020202020202020202020202020202020",
+      "response": "7d5c84db9deb9615d9c0cd867ca9e827e6dbeb99",
+      "composite_key": "f33b66bc19a3bf5d86d48aecbf9dce33166b645857d2af12bfbf74b11327d818",
+      "device_response": "bfaeeb2ead0449a0b29ddcb16e4cc63143fd192d",
+      "identity_key": "080393587361e7a6923002026af573369e9363342708fdad571a0dbc78759de5"
+    },
+    {
+      "name": "password and key file",
+      "secret": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "password": "sailvault-fixture",
+      "key_file": "any file can be a key file",
+      "seed": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b",
+      "challenge": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b2020202020202020202020202020202020202020202020202020202020202020",
+      "response": "7d5c84db9deb9615d9c0cd867ca9e827e6dbeb99",
+      "composite_key": "ac319fb29d4f64cf588b24ff6fd4021762cc056c65404d7cbbc8db0b3e7621d0",
+      "device_response": "bfaeeb2ead0449a0b29ddcb16e4cc63143fd192d",
+      "identity_key": "96887e6a64924ce2e9e47f8fef86d659b64ea418657c1de4328a4de3be5c5fa6"
+    },
+    {
+      "name": "key file",
+      "secret": "000102030405060708090a0b0c0d0e0f10111213",
+      "password": null,
+      "key_file": "any file can be a key file",
+      "seed": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b",
+      "challenge": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b2020202020202020202020202020202020202020202020202020202020202020",
+      "response": "f09dcf1536422f138d8731a6f618254ad42f2a32",
+      "composite_key": "d5082b054372e2efd3a127a44d390abd90015b2e03997fce67ce7329f6688730",
+      "device_response": "1d9274e15b11bceb3514ac46bccc2ddd3cae0297",
+      "identity_key": "352a295b82b74bd0a2a05c9061041ab5fda9c1a1c7e9345bd249b9a3b9d63c30"
+    },
+    {
+      "name": "hardware key alone",
+      "secret": "000102030405060708090a0b0c0d0e0f10111213",
+      "password": null,
+      "key_file": null,
+      "seed": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b",
+      "challenge": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b2020202020202020202020202020202020202020202020202020202020202020",
+      "response": "f09dcf1536422f138d8731a6f618254ad42f2a32",
+      "composite_key": "5b9f4c2a3ff01445ee4ad54ccbb4cbe53f9463d970974560de8aa5c34d737033",
+      "device_response": "1d9274e15b11bceb3514ac46bccc2ddd3cae0297",
+      "identity_key": "2bd82d0271c2f4bf89142418aaa48adc532577b8888f3b1dba651873eb80ea02"
+    },
+    {
+      "name": "empty password",
+      "secret": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "password": "",
+      "key_file": null,
+      "seed": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b",
+      "challenge": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b2020202020202020202020202020202020202020202020202020202020202020",
+      "response": "7d5c84db9deb9615d9c0cd867ca9e827e6dbeb99",
+      "composite_key": "ea8d67bc6b96802cae0b541190791dc288c771f9fa940ce3edb3325a60aaa597",
+      "device_response": "bfaeeb2ead0449a0b29ddcb16e4cc63143fd192d",
+      "identity_key": "8d632ca10de956a95296af95f5750632d4dc08dc1f59156e24f1b26f977ce38f"
+    },
+    {
+      "name": "shortest Argon2 salt",
+      "secret": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "password": "sailvault-fixture",
+      "key_file": null,
+      "seed": "19b25856e1c150ca",
+      "challenge": "19b25856e1c150ca3838383838383838383838383838383838383838383838383838383838383838383838383838383838383838383838383838383838383838",
+      "response": "5fe770ae1e11812232dc4bd6444f1e68e5deb903",
+      "composite_key": "08169a1554acdcafb3fe23b7a777864a513830f3b9add0d7990437b33953e74c",
+      "device_response": "bfaeeb2ead0449a0b29ddcb16e4cc63143fd192d",
+      "identity_key": "080393587361e7a6923002026af573369e9363342708fdad571a0dbc78759de5"
+    },
+    {
+      "name": "Argon2 salt of 63 bytes",
+      "secret": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "password": "sailvault-fixture",
+      "key_file": null,
+      "seed": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d00",
+      "challenge": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d0001",
+      "response": "676e7e4975697928e973667db3e2bad0ecef80c8",
+      "composite_key": "89ae99346deb6c1617c5dfe6b4f3ad37abc9cad868b3c7c76271f4e9fa00d7f2",
+      "device_response": "bfaeeb2ead0449a0b29ddcb16e4cc63143fd192d",
+      "identity_key": "080393587361e7a6923002026af573369e9363342708fdad571a0dbc78759de5"
+    },
+    {
+      "name": "longest Argon2 salt, not padded",
+      "secret": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "password": "sailvault-fixture",
+      "key_file": null,
+      "seed": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b",
+      "challenge": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b",
+      "response": "676e7e4975697928e973667db3e2bad0ecef80c8",
+      "composite_key": "89ae99346deb6c1617c5dfe6b4f3ad37abc9cad868b3c7c76271f4e9fa00d7f2",
+      "device_response": "bfaeeb2ead0449a0b29ddcb16e4cc63143fd192d",
+      "identity_key": "080393587361e7a6923002026af573369e9363342708fdad571a0dbc78759de5"
+    },
+    {
+      "name": "seed that ends like its padding",
+      "secret": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "password": "sailvault-fixture",
+      "key_file": null,
+      "seed": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b6476809202020",
+      "challenge": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768092020202020202020202020202020202020202020202020202020202020202020202020",
+      "response": "8d190bd1ff3573125ecf4390e1773e1c451d5ad5",
+      "composite_key": "8e633edd08a45fce29ba69c64acb6d9615abbe86075d548bdc6491ff4ab74f2b",
+      "device_response": "bfaeeb2ead0449a0b29ddcb16e4cc63143fd192d",
+      "identity_key": "080393587361e7a6923002026af573369e9363342708fdad571a0dbc78759de5"
+    },
+    {
+      "name": "longest salt with equal bytes at the end",
+      "secret": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "password": "sailvault-fixture",
+      "key_file": null,
+      "seed": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b6476807070707",
+      "challenge": "19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b6476807070707",
+      "response": "5b231411086235d66a93c4286b299268882e41ac",
+      "composite_key": "c387e34f998b689a4d775c0bd718e461d31fce2919bb7183c29111bdb9a20b74",
+      "device_response": "bfaeeb2ead0449a0b29ddcb16e4cc63143fd192d",
+      "identity_key": "080393587361e7a6923002026af573369e9363342708fdad571a0dbc78759de5"
+    }
+  ]
+}

@@ -55,6 +55,7 @@ step "no keys in memory after a lock" tools/run-quick-unlock-residue.sh
 step "saved files open in KeePass 2" tools/check-keepass2.sh
 step "strength estimate as in KeePassXC" tools/check-password-strength.sh
 step "third-party notices" python3 tools/gen-third-party-licenses.py --check
+step "hardware key vectors" python3 tools/gen-hardware-key-vectors.py --check
 if [ "$full" = 1 ]; then
     step "estimator memory safety" tools/check-estimator.sh
     step "estimator matches upstream" tools/gen-zxcvbn-dict.sh --check

@@ -2,7 +2,6 @@ use super::{
     bytes, hand_out, status, SvDatabase, SV_DEVICE_SECRET_LENGTH, SV_INVALID_ARGUMENT,
     SV_NOT_FOUND, SV_OK,
 };
-use crate::kdbx::CompositeKey;
 use crate::quick_unlock::{self, DeviceSecret, QuickUnlock, Stored, Ticket, DEVICE_SECRET_LENGTH};
 use crate::secret::wiping_the_stack;
 
@@ -46,9 +45,7 @@ pub unsafe extern "C" fn sv_database_has_credentials(
         return false;
     };
     let key_file = (!key_file.is_empty()).then_some(key_file);
-    let opens = |password| {
-        CompositeKey::new(password, key_file).is_ok_and(|key| database.database.has_key(&key))
-    };
+    let opens = |password| database.database.has_credentials(password, key_file);
     wiping_the_stack(|| opens(Some(password)) || (password.is_empty() && opens(None)))
 }
 
@@ -75,7 +72,10 @@ pub unsafe extern "C" fn sv_device_secret_new(out: *mut u8) -> i32 {
 const _: () = assert!(SV_DEVICE_SECRET_LENGTH == DEVICE_SECRET_LENGTH);
 
 /// `None` unless it has the length of a device secret.
-unsafe fn device_secret<'a>(secret: *const u8, length: usize) -> Option<&'a DeviceSecret> {
+pub(super) unsafe fn device_secret<'a>(
+    secret: *const u8,
+    length: usize,
+) -> Option<&'a DeviceSecret> {
     bytes(secret, length)?.try_into().ok()
 }
 

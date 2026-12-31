@@ -27,7 +27,10 @@ enum {
     /* The file is not a Bitwarden/Vaultwarden JSON export. */
     SV_NOT_AN_EXPORT = 12,
     /* sv_database_password_report was stopped by its cancelled callback. */
-    SV_CANCELLED = 13
+    SV_CANCELLED = 13,
+    /* The database is protected with a hardware key, and the step needs an
+     * answer of the key that the core does not hold. Nothing changed. */
+    SV_KEY_REQUIRED = 14
 };
 
 /* Kinds of Bitwarden exports, from sv_bitwarden_export_kind. */
@@ -73,6 +76,7 @@ typedef struct SvPasswordReport SvPasswordReport;
 typedef struct SvQuickUnlock SvQuickUnlock;
 typedef struct SvStoredQuickUnlock SvStoredQuickUnlock;
 typedef struct SvTicket SvTicket;
+typedef struct SvKeyRequest SvKeyRequest;
 
 /* UTF-8, not NUL-terminated. Release with sv_string_free, which zeroizes it. */
 typedef struct SvString {
@@ -158,7 +162,8 @@ int32_t sv_database_set_sync_settings(SvDatabase *database, const uint8_t *serve
 /* Whether a PIN is long enough, digits only and not a simple run. */
 bool sv_pin_acceptable(const uint8_t *pin, size_t pin_length);
 /* Whether password and key_file (empty for none) are the ones the database
- * was unlocked with. Fast: the KDF does not run. */
+ * was unlocked with; a hardware key is not asked. Fast: the KDF does not
+ * run. */
 bool sv_database_has_credentials(const SvDatabase *database, const uint8_t *password,
                                  size_t password_length, const uint8_t *key_file,
                                  size_t key_file_length);
@@ -207,6 +212,74 @@ int32_t sv_ticket_open(SvTicket *ticket, const uint8_t *data, size_t data_length
                        const uint8_t *pin, size_t pin_length, SvDatabase **out);
 void sv_ticket_free(SvTicket *ticket);
 
+/* Hardware key: a YubiKey with HMAC-SHA1 challenge-response, as KeePassXC
+ * uses it for KDBX 4. The challenge is the KDF seed of the file, and the
+ * SHA-256 of the key's answer goes into the composite key after password and
+ * key file. Every save draws a new seed, so every save needs the key, as in
+ * KeePassXC. A request collects, in one contact with the key, the answer for
+ * a file to open, the answer for one save that follows directly, or both.
+ * No answer is kept for a later change.
+ *
+ * The core never talks to the key: the caller sends each challenge to it and
+ * hands the answer back. All answers of a request must come from the same
+ * slot of the same key in one uninterrupted contact, or the save writes a
+ * file that the key does not open. */
+enum {
+    /* A challenge as the key takes it, padded as KeePassXC pads it. */
+    SV_KEY_CHALLENGE_LENGTH = 64,
+    SV_KEY_RESPONSE_LENGTH = 20
+};
+/* The challenges for one contact with the key, in this order: for this
+ * device, derived from secret, the device secret of SV_DEVICE_SECRET_LENGTH
+ * bytes; for the KDBX 4 file in data if data_length is not 0; if for_save,
+ * for a seed drawn now, twice; and for this device again. The answer for
+ * the device ties the quick unlock to the key and tells another key apart.
+ * If the two answers for the device or for the save differ, two keys
+ * answered or the contact was faulty, and every use of the request gives
+ * SV_INVALID_CREDENTIALS. A KDBX 3 file gives SV_UNSUPPORTED_FORMAT:
+ * KeePassXC uses another scheme there. Free with sv_key_request_free, which
+ * zeroizes the answers. Not thread-safe. */
+int32_t sv_key_request_new(const uint8_t *data, size_t data_length, const uint8_t *secret,
+                           size_t secret_length, bool for_save, SvKeyRequest **out);
+size_t sv_key_request_length(const SvKeyRequest *request);
+/* Writes challenge index, SV_KEY_CHALLENGE_LENGTH bytes, to out. */
+int32_t sv_key_request_challenge(const SvKeyRequest *request, size_t index, uint8_t *out);
+/* Takes the key's answer to challenge index, SV_KEY_RESPONSE_LENGTH bytes.
+ * The caller wipes its own copy. */
+int32_t sv_key_request_answer(SvKeyRequest *request, size_t index, const uint8_t *response);
+void sv_key_request_free(SvKeyRequest *request);
+/* As sv_database_open, for a KDBX 4 file protected with a hardware key, with
+ * the fully answered request that was made for this file. Password and key
+ * file may both be missing: KeePassXC allows the key alone. Wrong answers
+ * are SV_INVALID_CREDENTIALS, like a wrong password; a request for another
+ * file or with an open challenge is SV_INVALID_ARGUMENT. The request stays
+ * with the caller, for a sv_database_save_with_key that follows directly. */
+int32_t sv_database_open_with_key(const uint8_t *data, size_t data_length,
+                                  const uint8_t *password, size_t password_length,
+                                  bool has_password, const uint8_t *key_file,
+                                  size_t key_file_length, const SvKeyRequest *request,
+                                  SvDatabase **out);
+/* As sv_database_open_like, with the request made for data. Without it,
+ * sv_database_open_like opens a copy of a database with a hardware key only
+ * if it still has the KDF seed of the file the database was opened from or
+ * last saved as, and gives SV_KEY_REQUIRED otherwise. If like has no
+ * hardware key, this gives SV_INVALID_ARGUMENT. */
+int32_t sv_database_open_like_with_key(const SvDatabase *like, const uint8_t *data,
+                                       size_t data_length, const SvKeyRequest *request,
+                                       SvDatabase **out);
+bool sv_database_uses_hardware_key(const SvDatabase *database);
+/* As sv_database_save, for a database with a hardware key, which
+ * sv_database_save refuses with SV_KEY_REQUIRED: the seed of the fully
+ * answered request, made with for_save, becomes the KDF seed of the file.
+ * The request's answer for this device must be the one the database was
+ * opened with: SV_INVALID_CREDENTIALS means another key or slot answered,
+ * and nothing is written. A request saves once, also when the save fails
+ * later; after that, or without for_save, it gives SV_KEY_REQUIRED. It still
+ * opens the file it was made for, before or after. The core cannot check
+ * the answer for the save without the key: only an unlock proves that the
+ * file opens. */
+int32_t sv_database_save_with_key(const SvDatabase *database, SvKeyRequest *request,
+                                  SvBytes *out);
 /* Whether the database was read from a KDBX 3 file. */
 int32_t sv_database_from_kdbx3(const SvDatabase *database, bool *from_kdbx3);
 /* Switches the key derivation to Argon2id at an SV_KDF_* level from the
@@ -314,7 +387,8 @@ int32_t sv_database_recycle_bin(const SvDatabase *database, uint8_t *uuid_out);
 
 /* Serializes the database with fresh seeds and verifies it by decrypting it
  * again. Runs the KDF; call off the UI thread. Other threads may read the
- * database meanwhile but must not modify or free it. */
+ * database meanwhile but must not modify or free it. With a hardware key it
+ * gives SV_KEY_REQUIRED: use sv_database_save_with_key. */
 int32_t sv_database_save(const SvDatabase *database, SvBytes *out);
 void sv_bytes_free(SvBytes bytes);
 

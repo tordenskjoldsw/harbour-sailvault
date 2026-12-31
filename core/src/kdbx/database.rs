@@ -4,10 +4,11 @@ use zeroize::Zeroizing;
 
 use super::create::KdfLevel;
 use super::error::{KdbxError, Result};
+use super::hardware_key::{Exchange, HardwareKey, KeyRequest};
 use super::header::OuterHeader;
 use super::inner_header::{Binary, InnerHeader, ProtectedStream, STREAM_KEY_LENGTH};
 use super::kdbx3;
-use super::key::{CompositeKey, KEY_LENGTH};
+use super::key::{CompositeKey, KeyParts, KEY_LENGTH};
 use super::layout::excluded_from_reports;
 use super::payload::{self, PayloadKeys};
 use super::xml::{self, Element, Node};
@@ -23,7 +24,9 @@ pub struct Database {
     header: OuterHeader,
     inner: InnerHeader,
     document: Element,
+    // With a hardware key the identity key (`hardware_key`).
     key: CompositeKey,
+    hardware_key: Option<Box<HardwareKey>>,
     from_kdbx3: bool,
 }
 
@@ -34,22 +37,90 @@ impl Database {
         if super::header::version(data)?.0 == kdbx3::MAJOR_VERSION {
             return kdbx3::open(data, key);
         }
-        let (header, header_length) = OuterHeader::parse(data)?;
-        payload::verify_header_hash(data, &header, header_length)?;
+        let (header, header_length) = read_header(data)?;
         let transformed = header.kdf.transform(&key)?;
         let (inner, document) = decrypt(data, &header, header_length, &transformed)?;
         Self::from_parts(header, inner, document, key)
     }
 
-    /// Unlocks another copy of this database, such as the one on the
-    /// computer, with the credentials this one was unlocked with. Runs the
-    /// KDF, so it must not run on the UI thread.
-    pub fn open_like(&self, data: &[u8]) -> Result<Self> {
-        Self::open(data, self.key.clone())
+    /// Unlocks a KDBX 4 file protected with a hardware key, with the
+    /// answered request made for it. Runs the KDF, so it must not run on the
+    /// UI thread.
+    pub fn open_with_hardware_key(
+        data: &[u8],
+        parts: KeyParts,
+        request: &KeyRequest,
+    ) -> Result<Self> {
+        let (header, header_length) = read_header(data)?;
+        let answer = request.for_file(&header.kdf)?.clone();
+        let identity = request.for_device()?.composite_key(&parts);
+        Self::unlock(data, header, header_length, parts, answer, identity)
     }
 
-    /// Whether `key` opens this database.
-    pub(crate) fn has_key(&self, key: &CompositeKey) -> bool {
+    fn unlock(
+        data: &[u8],
+        header: OuterHeader,
+        header_length: usize,
+        parts: KeyParts,
+        answer: Exchange,
+        identity: CompositeKey,
+    ) -> Result<Self> {
+        let transformed = header.kdf.transform(&answer.composite_key(&parts))?;
+        let (inner, document) = decrypt(data, &header, header_length, &transformed)?;
+        let mut database = Self::from_parts(header, inner, document, identity)?;
+        database.hardware_key = Some(Box::new(HardwareKey::new(parts, answer)));
+        Ok(database)
+    }
+
+    /// Unlocks another copy of this database, such as the one on the
+    /// computer, with the credentials this one was unlocked with. With a
+    /// hardware key that works only while the copy has the KDF seed of this
+    /// database's file. Runs the KDF, so it must not run on the UI thread.
+    pub fn open_like(&self, data: &[u8]) -> Result<Self> {
+        let Some(hardware_key) = &self.hardware_key else {
+            return Self::open(data, self.key.clone());
+        };
+        let (header, header_length) = read_header(data)?;
+        let answer = hardware_key.for_file(&header.kdf)?;
+        let parts = hardware_key.parts.clone();
+        Self::unlock(data, header, header_length, parts, answer, self.key.clone())
+    }
+
+    /// As `open_like`, with the answered request made for `data`.
+    pub fn open_like_with_hardware_key(&self, data: &[u8], request: &KeyRequest) -> Result<Self> {
+        let parts = self.key_parts().ok_or(NO_HARDWARE_KEY)?;
+        Self::open_with_hardware_key(data, parts.clone(), request)
+    }
+
+    /// Protects the database with a hardware key from the next save on. The
+    /// app does not offer this; it is there for tests and test files.
+    pub fn set_hardware_key(&mut self, parts: KeyParts, request: &KeyRequest) -> Result<()> {
+        // There is no file yet; the device's answer takes its place.
+        let current = request.for_device()?.clone();
+        self.key = current.composite_key(&parts);
+        self.hardware_key = Some(Box::new(HardwareKey::new(parts, current)));
+        Ok(())
+    }
+
+    pub fn uses_hardware_key(&self) -> bool {
+        self.hardware_key.is_some()
+    }
+
+    /// Password and key file of a database with a hardware key.
+    pub(crate) fn key_parts(&self) -> Option<&KeyParts> {
+        self.hardware_key.as_ref().map(|key| &key.parts)
+    }
+
+    /// Whether the database was unlocked with this password and key file; a
+    /// hardware key is not asked.
+    pub(crate) fn has_credentials(&self, password: Option<&[u8]>, key_file: Option<&[u8]>) -> bool {
+        match self.key_parts() {
+            Some(parts) => KeyParts::new(password, key_file).is_ok_and(|given| given == *parts),
+            None => CompositeKey::new(password, key_file).is_ok_and(|key| self.has_key(&key)),
+        }
+    }
+
+    fn has_key(&self, key: &CompositeKey) -> bool {
         self.key.as_bytes() == key.as_bytes()
     }
 
@@ -72,6 +143,7 @@ impl Database {
             inner,
             document,
             key,
+            hardware_key: None,
             from_kdbx3: false,
         };
         database.root_group()?;
@@ -106,11 +178,37 @@ impl Database {
     /// Serializes the database as a KDBX 4 file with a fresh master seed,
     /// IV, KDF seed and inner stream key, then decrypts the result again and
     /// compares it with the model before returning it. Runs the KDF, so it
-    /// must not run on the UI thread.
+    /// must not run on the UI thread. A database with a hardware key needs
+    /// `save_with_hardware_key`.
     pub fn save(&self) -> Result<Vec<u8>> {
-        let header = self.header.renewed()?;
-        let transformed = header.kdf.transform(&self.key)?;
-        let keys = PayloadKeys::derive(&header, &transformed);
+        if self.uses_hardware_key() {
+            return Err(KdbxError::KeyRequired);
+        }
+        self.save_as(&self.header.renewed()?, &self.key)
+    }
+
+    /// As `save`, for a database with a hardware key: the KDF seed is the one
+    /// `request` was made for, which serves one save, also when it fails.
+    /// The key must be the one the database was unlocked with. A wrong answer
+    /// for the save goes unnoticed here (`hardware_key`): only an unlock
+    /// proves that the file opens.
+    pub fn save_with_hardware_key(&self, request: &mut KeyRequest) -> Result<Vec<u8>> {
+        let hardware_key = self.hardware_key.as_ref().ok_or(NO_HARDWARE_KEY)?;
+        let identity = request.for_device()?.composite_key(&hardware_key.parts);
+        if !self.has_key(&identity) {
+            return Err(KdbxError::InvalidCredentials);
+        }
+        let answer = request.take_for_save()?;
+        let kdf = self.header.kdf.with_seed(answer.seed());
+        let key = answer.composite_key(&hardware_key.parts);
+        let file = self.save_as(&self.header.renewed_with(kdf)?, &key)?;
+        hardware_key.saved_as(answer);
+        Ok(file)
+    }
+
+    fn save_as(&self, header: &OuterHeader, key: &CompositeKey) -> Result<Vec<u8>> {
+        let transformed = header.kdf.transform(key)?;
+        let keys = PayloadKeys::derive(header, &transformed);
 
         let stream_key = Zeroizing::new(random::array::<STREAM_KEY_LENGTH>()?);
         let attachment_bytes: usize = self.inner.binaries.iter().map(|b| b.data.len()).sum();
@@ -123,15 +221,14 @@ impl Database {
         );
 
         let mut file = header.bytes.clone();
-        payload::write_header_authentication(&header, &keys, &mut file);
-        payload::encrypt(&plaintext, &header, &keys, &mut file)?;
+        payload::write_header_authentication(header, &keys, &mut file);
+        payload::encrypt(&plaintext, header, &keys, &mut file)?;
         self.verify(&file, &transformed)?;
         Ok(file)
     }
 
     fn verify(&self, file: &[u8], transformed: &[u8; KEY_LENGTH]) -> Result<()> {
-        let (header, header_length) = OuterHeader::parse(file)?;
-        payload::verify_header_hash(file, &header, header_length)?;
+        let (header, header_length) = read_header(file)?;
         let (inner, document) = decrypt(file, &header, header_length, transformed)?;
         if document != self.document || inner.binaries != self.inner.binaries {
             return Err(KdbxError::WriteVerificationFailed);
@@ -149,6 +246,7 @@ impl Database {
         &self.document
     }
 
+    /// With a hardware key the identity key, which stays the same over saves.
     pub(crate) fn composite_key(&self) -> &CompositeKey {
         &self.key
     }
@@ -296,6 +394,15 @@ fn for_each_binary_ref(element: &mut Element, visit: &mut impl FnMut(&mut String
             for_each_binary_ref(child, visit);
         }
     }
+}
+
+const NO_HARDWARE_KEY: KdbxError = KdbxError::HardwareKey("the database has none");
+
+/// Parses the outer header of a KDBX 4 file and checks its hash.
+pub(super) fn read_header(data: &[u8]) -> Result<(OuterHeader, usize)> {
+    let (header, header_length) = OuterHeader::parse(data)?;
+    payload::verify_header_hash(data, &header, header_length)?;
+    Ok((header, header_length))
 }
 
 /// Authenticates and decrypts the payload with an already transformed key.
@@ -519,6 +626,7 @@ impl Database {
             },
             document,
             key: CompositeKey::new(Some(b"test"), None).expect("a password is set"),
+            hardware_key: None,
             from_kdbx3: false,
         }
     }

@@ -8,6 +8,7 @@
 mod bitwarden;
 mod database;
 mod edit;
+mod hardware_key;
 mod password;
 mod quick_unlock;
 mod read;
@@ -38,6 +39,7 @@ pub const SV_WRITE_FAILED: i32 = 10;
 pub const SV_RANDOM_UNAVAILABLE: i32 = 11;
 pub const SV_NOT_AN_EXPORT: i32 = 12;
 pub const SV_CANCELLED: i32 = 13;
+pub const SV_KEY_REQUIRED: i32 = 14;
 
 pub const SV_EXPORT_UNENCRYPTED: i32 = 0;
 pub const SV_EXPORT_PASSWORD_PROTECTED: i32 = 1;
@@ -71,6 +73,8 @@ pub const SV_CURRENT_VERSION: i64 = -1;
 
 pub const SV_UUID_LENGTH: usize = 16;
 pub const SV_DEVICE_SECRET_LENGTH: usize = 32;
+pub const SV_KEY_CHALLENGE_LENGTH: usize = 64;
+pub const SV_KEY_RESPONSE_LENGTH: usize = 20;
 const UUID_LENGTH: usize = SV_UUID_LENGTH;
 
 pub struct SvDatabase {
@@ -188,6 +192,7 @@ fn status(error: KdbxError) -> i32 {
         | KdbxError::UnsupportedCompression
         | KdbxError::UnsupportedKdf => SV_UNSUPPORTED_FORMAT,
         KdbxError::InvalidCredentials => SV_INVALID_CREDENTIALS,
+        KdbxError::KeyRequired => SV_KEY_REQUIRED,
         KdbxError::InvalidKeyFile => SV_INVALID_KEY_FILE,
         KdbxError::KdfParametersOutOfRange | KdbxError::LimitExceeded(_) => SV_LIMIT_EXCEEDED,
         KdbxError::InvalidHeader(_)
@@ -203,6 +208,7 @@ fn status(error: KdbxError) -> i32 {
         KdbxError::RandomUnavailable => SV_RANDOM_UNAVAILABLE,
         KdbxError::InvalidEntry(_)
         | KdbxError::InvalidGroup(_)
+        | KdbxError::HardwareKey(_)
         | KdbxError::RootGroupProtected
         | KdbxError::NotInRecycleBin => SV_INVALID_ARGUMENT,
         KdbxError::UnknownGroup | KdbxError::UnknownEntry => SV_NOT_FOUND,

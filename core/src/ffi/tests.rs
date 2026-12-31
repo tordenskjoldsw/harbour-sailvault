@@ -967,6 +967,7 @@ fn header_and_rust_declare_the_same_constants_and_functions() {
         include_str!("bitwarden.rs"),
         include_str!("database.rs"),
         include_str!("edit.rs"),
+        include_str!("hardware_key.rs"),
         include_str!("password.rs"),
         include_str!("quick_unlock.rs"),
         include_str!("read.rs"),
@@ -1186,5 +1187,412 @@ fn reports_the_weak_passwords_of_the_fixture() {
             SV_INVALID_ARGUMENT
         );
         sv_database_free(database);
+    }
+}
+
+mod hardware_key {
+    use super::super::hardware_key::*;
+    use super::super::quick_unlock::sv_database_has_credentials;
+    use super::*;
+    use crate::software_key::{respond, SECRET};
+    use std::ptr::{null, null_mut};
+
+    const FILE: &[u8] = include_bytes!("../../tests/fixtures/kdbx4-hardware-key.kdbx");
+    const KEY_ONLY: &[u8] = include_bytes!("../../tests/fixtures/kdbx4-hardware-key-only.kdbx");
+    const WITH_KEY_FILE: &[u8] =
+        include_bytes!("../../tests/fixtures/kdbx4-hardware-key-keyfile.kdbx");
+    const KEY_FILE: &[u8] = include_bytes!("../../tests/fixtures/fixture.keyx");
+    const KDBX31: &[u8] = include_bytes!("../../tests/fixtures/kdbx31-aeskdf.kdbx");
+    const OTHER_SECRET: [u8; 20] = [0x0c; 20];
+    const DEVICE: [u8; 32] = [7; 32];
+
+    unsafe fn request(file: &[u8], for_save: bool) -> (i32, *mut SvKeyRequest) {
+        let mut request = null_mut();
+        let status = sv_key_request_new(
+            file.as_ptr(),
+            file.len(),
+            DEVICE.as_ptr(),
+            DEVICE.len(),
+            for_save,
+            &mut request,
+        );
+        (status, request)
+    }
+
+    unsafe fn answered_by(secret: &[u8], file: &[u8], for_save: bool) -> *mut SvKeyRequest {
+        let (status, request) = request(file, for_save);
+        assert_eq!(status, SV_OK);
+        for index in 0..sv_key_request_length(request) {
+            let mut challenge = [0; SV_KEY_CHALLENGE_LENGTH];
+            assert_eq!(
+                sv_key_request_challenge(request, index, challenge.as_mut_ptr()),
+                SV_OK
+            );
+            let response = respond(secret, &challenge);
+            assert_eq!(
+                sv_key_request_answer(request, index, response.as_ptr()),
+                SV_OK
+            );
+        }
+        request
+    }
+
+    unsafe fn answered(file: &[u8], for_save: bool) -> *mut SvKeyRequest {
+        answered_by(&SECRET, file, for_save)
+    }
+
+    unsafe fn open_with(
+        file: &[u8],
+        password: Option<&[u8]>,
+        key_file: &[u8],
+        request: *const SvKeyRequest,
+    ) -> (i32, *mut SvDatabase) {
+        let given = password.unwrap_or_default();
+        let mut database = null_mut();
+        let status = sv_database_open_with_key(
+            file.as_ptr(),
+            file.len(),
+            given.as_ptr(),
+            given.len(),
+            password.is_some(),
+            key_file.as_ptr(),
+            key_file.len(),
+            request,
+            &mut database,
+        );
+        assert_eq!(database.is_null(), status != SV_OK);
+        (status, database)
+    }
+
+    unsafe fn opened() -> *mut SvDatabase {
+        let request = answered(FILE, false);
+        let (status, database) = open_with(FILE, Some(PASSWORD), b"", request);
+        assert_eq!(status, SV_OK);
+        sv_key_request_free(request);
+        database
+    }
+
+    unsafe fn save_with(database: *const SvDatabase, request: *mut SvKeyRequest) -> (i32, Vec<u8>) {
+        let mut file = SvBytes::EMPTY;
+        let status = sv_database_save_with_key(database, request, &mut file);
+        let copy = bytes(file.data, file.length).unwrap().to_vec();
+        sv_bytes_free(file);
+        (status, copy)
+    }
+
+    unsafe fn save(database: *const SvDatabase) -> Vec<u8> {
+        let request = answered(b"", true);
+        let (status, file) = save_with(database, request);
+        assert_eq!(status, SV_OK);
+        sv_key_request_free(request);
+        file
+    }
+
+    unsafe fn open_like(like: *const SvDatabase, file: &[u8]) -> (i32, *mut SvDatabase) {
+        let mut database = null_mut();
+        let status = sv_database_open_like(like, file.as_ptr(), file.len(), &mut database);
+        (status, database)
+    }
+
+    unsafe fn open_like_with_key(
+        like: *const SvDatabase,
+        file: &[u8],
+        request: *const SvKeyRequest,
+    ) -> (i32, *mut SvDatabase) {
+        let mut database = null_mut();
+        let status =
+            sv_database_open_like_with_key(like, file.as_ptr(), file.len(), request, &mut database);
+        (status, database)
+    }
+
+    unsafe fn has_credentials(database: *const SvDatabase, password: &[u8], file: &[u8]) -> bool {
+        sv_database_has_credentials(
+            database,
+            password.as_ptr(),
+            password.len(),
+            file.as_ptr(),
+            file.len(),
+        )
+    }
+
+    #[test]
+    fn requests_check_their_arguments() {
+        unsafe {
+            let new = |data: *const u8, length, secret_length| {
+                let mut request = null_mut();
+                let status = sv_key_request_new(
+                    data,
+                    length,
+                    DEVICE.as_ptr(),
+                    secret_length,
+                    true,
+                    &mut request,
+                );
+                assert_eq!(request.is_null(), status != SV_OK);
+                sv_key_request_free(request);
+                status
+            };
+            assert_eq!(new(null(), 0, 32), SV_OK);
+            assert_eq!(new(null(), 0, 31), SV_INVALID_ARGUMENT);
+            assert_eq!(new(null(), 9, 32), SV_INVALID_ARGUMENT);
+            assert_eq!(new(FILE.as_ptr(), FILE.len(), 32), SV_OK);
+            assert_eq!(new(FILE.as_ptr(), 100, 32), SV_CORRUPTED);
+            assert_eq!(new(PASSWORD.as_ptr(), PASSWORD.len(), 32), SV_NOT_KDBX);
+            assert_eq!(
+                new(KDBX31.as_ptr(), KDBX31.len(), 32),
+                SV_UNSUPPORTED_FORMAT
+            );
+            assert_eq!(
+                sv_key_request_new(null(), 0, null(), 32, true, &mut null_mut()),
+                SV_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                sv_key_request_new(null(), 0, DEVICE.as_ptr(), 32, true, null_mut()),
+                SV_INVALID_ARGUMENT
+            );
+
+            let (_, request) = request(FILE, true);
+            assert_eq!(sv_key_request_length(request), 5);
+            let mut challenge = [0; SV_KEY_CHALLENGE_LENGTH];
+            let response = [0; SV_KEY_RESPONSE_LENGTH];
+            for status in [
+                sv_key_request_challenge(request, 5, challenge.as_mut_ptr()),
+                sv_key_request_challenge(request, 0, null_mut()),
+                sv_key_request_challenge(null(), 0, challenge.as_mut_ptr()),
+                sv_key_request_answer(request, 5, response.as_ptr()),
+                sv_key_request_answer(request, 0, null()),
+                sv_key_request_answer(null_mut(), 0, response.as_ptr()),
+            ] {
+                assert_eq!(status, SV_INVALID_ARGUMENT);
+            }
+            sv_key_request_free(request);
+            assert_eq!(sv_key_request_length(null()), 0);
+            sv_key_request_free(null_mut());
+        }
+    }
+
+    #[test]
+    fn opens_with_every_kind_of_credentials() {
+        unsafe {
+            for (file, password, key_file) in [
+                (FILE, Some(PASSWORD), &b""[..]),
+                (WITH_KEY_FILE, Some(PASSWORD), KEY_FILE),
+                (KEY_ONLY, None, b""),
+            ] {
+                let request = answered(file, false);
+                let (status, database) = open_with(file, password, key_file, request);
+                assert_eq!(status, SV_OK);
+                assert!(sv_database_uses_hardware_key(database));
+                let given = password.unwrap_or_default();
+                assert!(has_credentials(database, given, key_file));
+                assert!(!has_credentials(database, b"wrong", key_file));
+                assert!(!has_credentials(database, given, b"another key file"));
+                sv_database_free(database);
+                sv_key_request_free(request);
+            }
+        }
+    }
+
+    #[test]
+    fn opening_reports_what_is_wrong() {
+        unsafe {
+            let request = answered(FILE, false);
+            for (file, password, key_file, status) in [
+                (FILE, &b"wrong"[..], &b""[..], SV_INVALID_CREDENTIALS),
+                (FILE, PASSWORD, KEY_FILE, SV_INVALID_CREDENTIALS),
+                (
+                    FILE,
+                    PASSWORD,
+                    b"<KeyFile><Meta><Version>9</Version></Meta><Key><Data>AA</Data></Key></KeyFile>",
+                    SV_INVALID_KEY_FILE,
+                ),
+                (KEY_ONLY, PASSWORD, b"", SV_INVALID_ARGUMENT),
+                (KDBX31, PASSWORD, b"", SV_UNSUPPORTED_FORMAT),
+                (b"", PASSWORD, b"", SV_NOT_KDBX),
+            ] {
+                assert_eq!(open_with(file, Some(password), key_file, request).0, status);
+            }
+            assert_eq!(
+                open_with(FILE, Some(PASSWORD), b"", null()).0,
+                SV_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                sv_database_open_with_key(
+                    FILE.as_ptr(),
+                    FILE.len(),
+                    PASSWORD.as_ptr(),
+                    PASSWORD.len(),
+                    true,
+                    null(),
+                    0,
+                    request,
+                    null_mut()
+                ),
+                SV_INVALID_ARGUMENT
+            );
+            sv_key_request_free(request);
+
+            let other_key = answered_by(&OTHER_SECRET, FILE, false);
+            assert_eq!(
+                open_with(FILE, Some(PASSWORD), b"", other_key).0,
+                SV_INVALID_CREDENTIALS
+            );
+            sv_key_request_free(other_key);
+            let (_, unanswered) = self::request(FILE, false);
+            assert_eq!(
+                open_with(FILE, Some(PASSWORD), b"", unanswered).0,
+                SV_INVALID_ARGUMENT
+            );
+            sv_key_request_free(unanswered);
+        }
+    }
+
+    /// Otherwise the save would write a file for the second key only.
+    #[test]
+    fn a_request_answered_by_two_keys_opens_and_saves_nothing() {
+        unsafe {
+            let database = opened();
+            // The key is swapped after the file or between the two save
+            // challenges.
+            for swapped in [2, 3] {
+                let request = answered(FILE, true);
+                for index in swapped..sv_key_request_length(request) {
+                    let mut challenge = [0; SV_KEY_CHALLENGE_LENGTH];
+                    sv_key_request_challenge(request, index, challenge.as_mut_ptr());
+                    let response = respond(&OTHER_SECRET, &challenge);
+                    sv_key_request_answer(request, index, response.as_ptr());
+                }
+                assert_eq!(
+                    open_with(FILE, Some(PASSWORD), b"", request).0,
+                    SV_INVALID_CREDENTIALS
+                );
+                assert_eq!(
+                    save_with(database, request),
+                    (SV_INVALID_CREDENTIALS, Vec::new())
+                );
+                sv_key_request_free(request);
+            }
+            sv_database_free(database);
+        }
+    }
+
+    #[test]
+    fn a_save_needs_a_request_of_its_own() {
+        unsafe {
+            let database = opened();
+            let mut file = SvBytes::EMPTY;
+            assert_eq!(sv_database_save(database, &mut file), SV_KEY_REQUIRED);
+            assert!(file.data.is_null());
+
+            let without_save = answered(FILE, false);
+            let other_key = answered_by(&OTHER_SECRET, b"", true);
+            let (_, unanswered) = request(b"", true);
+            for (request, status) in [
+                (without_save, SV_KEY_REQUIRED),
+                (other_key, SV_INVALID_CREDENTIALS),
+                (unanswered, SV_INVALID_ARGUMENT),
+                (null_mut(), SV_INVALID_ARGUMENT),
+            ] {
+                assert_eq!(save_with(database, request), (status, Vec::new()));
+                sv_key_request_free(request);
+            }
+
+            let request = answered(b"", true);
+            assert_eq!(save_with(null(), request).0, SV_INVALID_ARGUMENT);
+            assert_eq!(
+                sv_database_save_with_key(database, request, null_mut()),
+                SV_INVALID_ARGUMENT
+            );
+            // Refusals did not use the request up; a save does.
+            let (status, file) = save_with(database, request);
+            assert_eq!(status, SV_OK);
+            assert_eq!(save_with(database, request), (SV_KEY_REQUIRED, Vec::new()));
+            sv_key_request_free(request);
+            sv_database_free(database);
+
+            let request = answered(&file, false);
+            let (status, reopened) = open_with(&file, Some(PASSWORD), b"", request);
+            assert_eq!(status, SV_OK);
+            sv_database_free(reopened);
+            sv_key_request_free(request);
+        }
+    }
+
+    #[test]
+    fn another_copy_asks_for_the_key_once_its_seed_differs() {
+        unsafe {
+            let database = opened();
+            let (status, copy) = open_like(database, FILE);
+            assert_eq!(status, SV_OK);
+            sv_database_free(copy);
+            let saved = save(database);
+            let (status, copy) = open_like(database, &saved);
+            assert_eq!(status, SV_OK);
+            sv_database_free(copy);
+            assert_eq!(open_like(database, FILE), (SV_KEY_REQUIRED, null_mut()));
+
+            let request = answered(FILE, true);
+            let (status, copy) = open_like_with_key(database, FILE, request);
+            assert_eq!(status, SV_OK);
+            let mut changes = SvMergeChanges {
+                added: 0,
+                modified: 0,
+                moved: 0,
+                deleted: 0,
+                metadata: false,
+            };
+            assert_eq!(sv_database_merge(database, copy, &mut changes), SV_OK);
+            sv_database_free(copy);
+            assert_eq!(save_with(database, request).0, SV_OK);
+            for (like, file, request, status) in [
+                (database, &saved[..], request, SV_INVALID_ARGUMENT),
+                (database, KDBX31, request, SV_UNSUPPORTED_FORMAT),
+                (database, FILE, null_mut(), SV_INVALID_ARGUMENT),
+                (null_mut(), FILE, request, SV_INVALID_ARGUMENT),
+            ] {
+                assert_eq!(
+                    open_like_with_key(like, file, request),
+                    (status, null_mut())
+                );
+            }
+            assert_eq!(
+                sv_database_open_like_with_key(
+                    database,
+                    FILE.as_ptr(),
+                    FILE.len(),
+                    request,
+                    null_mut()
+                ),
+                SV_INVALID_ARGUMENT
+            );
+            sv_key_request_free(request);
+            let other_key = answered_by(&OTHER_SECRET, FILE, false);
+            assert_eq!(
+                open_like_with_key(database, FILE, other_key).0,
+                SV_INVALID_CREDENTIALS
+            );
+            sv_key_request_free(other_key);
+            sv_database_free(database);
+        }
+    }
+
+    #[test]
+    fn a_database_without_a_hardware_key_has_nothing_to_do_with_requests() {
+        unsafe {
+            let (_, database) = open(PASSWORD);
+            let request = answered(FILE, true);
+            assert!(!sv_database_uses_hardware_key(database));
+            assert_eq!(
+                save_with(database, request),
+                (SV_INVALID_ARGUMENT, Vec::new())
+            );
+            assert_eq!(
+                open_like_with_key(database, FILE, request).0,
+                SV_INVALID_ARGUMENT
+            );
+            sv_key_request_free(request);
+            sv_database_free(database);
+            assert!(!sv_database_uses_hardware_key(null()));
+        }
     }
 }

@@ -34,7 +34,7 @@ const ARGON2_SALT_LENGTH: RangeInclusive<usize> = 8..=64;
 const ARGON2_VERSION_10: u32 = 0x10;
 pub(super) const ARGON2_VERSION_13: u32 = 0x13;
 // KeePassXC's `Kdf::randomizeSeed` draws 32 bytes for both KDFs.
-const SEED_LENGTH: usize = 32;
+pub(super) const SEED_LENGTH: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Argon2Variant {
@@ -116,6 +116,14 @@ impl KdfParameters {
             Self::Argon2 { salt, .. } => *salt = new_seed.to_vec(),
         }
         reseeded
+    }
+
+    /// At most 64 bytes, as `validate` requires.
+    pub(super) fn seed(&self) -> &[u8] {
+        match self {
+            Self::AesKdf { seed, .. } => seed,
+            Self::Argon2 { salt, .. } => salt,
+        }
     }
 
     /// Keys in the order KeePassXC writes them (sorted, `$UUID` first).

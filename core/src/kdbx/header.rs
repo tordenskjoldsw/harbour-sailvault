@@ -198,13 +198,18 @@ impl OuterHeader {
     /// encryption IV and KDF seed, as KeePassXC draws them on every write
     /// (`Kdbx4Writer.cpp`, `Database::setKey` with `updateTransformSalt`).
     pub(crate) fn renewed(&self) -> Result<Self> {
+        self.renewed_with(self.kdf.with_new_seed()?)
+    }
+
+    /// As `renewed`, with a KDF seed drawn before.
+    pub(super) fn renewed_with(&self, kdf: KdfParameters) -> Result<Self> {
         let mut encryption_iv = vec![0u8; self.cipher.iv_length()];
         random::fill(&mut encryption_iv)?;
         let mut header = Self {
             minor_version: self.minor_version,
             cipher: self.cipher,
             compression: self.compression,
-            kdf: self.kdf.with_new_seed()?,
+            kdf,
             master_seed: random::array()?,
             encryption_iv,
             public_custom_data: self.public_custom_data.clone(),

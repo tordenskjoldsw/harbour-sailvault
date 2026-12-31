@@ -1,9 +1,11 @@
 # KDBX test databases
 
 Made-up content from `tools/kdbx-fixtures/content.xml`, written by KeePassXC
-as the reference implementation. No real secrets.
+as the reference implementation, except for the files with a hardware key. No
+real secrets.
 
-- Password for all files: `sailvault-fixture`
+- Password for all files: `sailvault-fixture`, except
+  `kdbx4-hardware-key-only.kdbx`, which has none
 - Key file for `*-keyfile.kdbx`: `fixture.keyx` (KeePassXC XML key file v2.0)
 
 ## Generated with keepassxc-cli
@@ -40,3 +42,23 @@ Argon2: 2 iterations, 8 MiB memory, 2 threads. AES-KDF: 10000 rounds.
 | `kdbx4-aes-argon2d.kdbx` | KDBX 4.0 | Argon2d | AES 256-bit |
 | `kdbx4-chacha20-argon2id.kdbx` | KDBX 4.0 | Argon2id | ChaCha20 256-bit |
 | `kdbx4-twofish-aeskdf.kdbx` | KDBX 4.0 | AES-KDF | Twofish 256-bit |
+
+## Protected with a hardware key
+
+`keepassxc-cli` cannot create these, so the core does:
+`cargo run --example hardware_key_fixtures` takes the content and settings of
+`kdbx4-chacha20-argon2id.kdbx` and adds the hardware key. The files therefore
+prove nothing about KeePassXC; `tools/check-hardware-key.sh` does, run by hand
+with a real key. Each run writes new seeds.
+
+| File | Format | KDF | Cipher | Protected with |
+|------|--------|-----|--------|----------------|
+| `kdbx4-hardware-key.kdbx` | KDBX 4.0 | Argon2id | ChaCha20 256-bit | password, hardware key |
+| `kdbx4-hardware-key-keyfile.kdbx` | KDBX 4.0 | Argon2id | ChaCha20 256-bit | password, key file, hardware key |
+| `kdbx4-hardware-key-only.kdbx` | KDBX 4.0 | Argon2id | ChaCha20 256-bit | hardware key |
+
+The hardware key is one in software (`core/tests/support/software_key.rs`):
+HMAC-SHA1 with the secret of 20 bytes `0x0b` (RFC 2202, test case 1). Like a
+YubiKey slot in variable-length mode it takes the last byte of the 64-byte
+challenge and all equal bytes before it as padding. The challenge is the KDF
+seed, padded with (64 - n) bytes of the value (64 - n), as KeePassXC does.

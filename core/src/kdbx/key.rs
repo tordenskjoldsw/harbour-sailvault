@@ -12,6 +12,8 @@ use super::error::{KdbxError, Result};
 use super::xml::predefined_entity;
 
 pub const KEY_LENGTH: usize = 32;
+/// An answer of a hardware key: HMAC-SHA1.
+pub const RESPONSE_LENGTH: usize = 20;
 
 /// SHA-256 over the hashed password followed by the key file key, as in
 /// KeePassXC's `CompositeKey::rawKey`.
@@ -52,6 +54,57 @@ impl CompositeKey {
 impl fmt::Debug for CompositeKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("CompositeKey(..)")
+    }
+}
+
+/// The part of a composite key that password and key file make up: the hashed
+/// password followed by the key file key, each only if there is one. For a
+/// database with a hardware key, whose answer still has to follow.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct KeyParts {
+    // Zeros after `length`.
+    bytes: [u8; 2 * KEY_LENGTH],
+    length: usize,
+}
+
+impl KeyParts {
+    /// Both may be missing: KeePassXC allows a hardware key alone.
+    pub fn new(password: Option<&[u8]>, key_file: Option<&[u8]>) -> Result<Self> {
+        let mut parts = Self {
+            bytes: [0; 2 * KEY_LENGTH],
+            length: 0,
+        };
+        if let Some(password) = password {
+            Sha256::new()
+                .chain_update(password)
+                .finalize_into(GenericArray::from_mut_slice(parts.append()));
+        }
+        if let Some(key_file) = key_file {
+            let key = key_file_key(key_file)?;
+            parts.append().copy_from_slice(key.as_ref());
+        }
+        Ok(parts)
+    }
+
+    fn append(&mut self) -> &mut [u8] {
+        let start = self.length;
+        self.length += KEY_LENGTH;
+        &mut self.bytes[start..self.length]
+    }
+
+    /// The composite key with the answer of the hardware key, as in
+    /// KeePassXC's `CompositeKey::rawKey`.
+    pub fn composite_key(&self, response: &[u8; RESPONSE_LENGTH]) -> CompositeKey {
+        let mut hashed = Zeroizing::new([0u8; KEY_LENGTH]);
+        Sha256::new()
+            .chain_update(response)
+            .finalize_into(GenericArray::from_mut_slice(hashed.as_mut()));
+        let mut key = CompositeKey([0; KEY_LENGTH]);
+        Sha256::new()
+            .chain_update(&self.bytes[..self.length])
+            .chain_update(hashed)
+            .finalize_into(GenericArray::from_mut_slice(&mut key.0));
+        key
     }
 }
 
