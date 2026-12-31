@@ -86,6 +86,7 @@ using CoreQuickUnlock
 using CoreStoredQuickUnlock = std::unique_ptr<
     SvStoredQuickUnlock, CoreFree<SvStoredQuickUnlock, sv_stored_quick_unlock_free>>;
 using CoreTicket = std::unique_ptr<SvTicket, CoreFree<SvTicket, sv_ticket_free>>;
+using CoreKeyRequest = std::unique_ptr<SvKeyRequest, CoreFree<SvKeyRequest, sv_key_request_free>>;
 using CorePasswordReport
     = std::unique_ptr<SvPasswordReport, CoreFree<SvPasswordReport, sv_password_report_free>>;
 

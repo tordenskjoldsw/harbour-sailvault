@@ -1,7 +1,7 @@
 TARGET = harbour-sailvault
 
 CONFIG += sailfishapp
-QT += network
+QT += network dbus
 
 HEADERS += \
     src/autolock.h \
@@ -13,6 +13,7 @@ HEADERS += \
     src/entrylistmodel.h \
     src/importer.h \
     src/nextcloud.h \
+    src/nfckey.h \
     src/passwordstrength.h \
     src/sync.h \
     src/estimator.h \
@@ -30,6 +31,7 @@ SOURCES += \
     src/importer.cpp \
     src/main.cpp \
     src/nextcloud.cpp \
+    src/nfckey.cpp \
     src/passwordstrength.cpp \
     src/sync.cpp \
     src/quickunlock.cpp \
