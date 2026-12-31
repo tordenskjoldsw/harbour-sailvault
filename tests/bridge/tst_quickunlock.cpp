@@ -122,6 +122,7 @@ private slots:
     void aCopyWithoutThePhoneHasNoPin();
     void aDamagedDeviceSecretIsReplaced();
     void anUnreadableDeviceSecretKeepsTheSettings();
+    void aDanglingDeviceSecretKeepsTheSettings();
     void failedSavesKeepTheBackups();
 
 private:
@@ -778,6 +779,26 @@ void QuickUnlockTest::anUnreadableDeviceSecretKeepsTheSettings()
     m_vault->lock();
 
     QVERIFY(QDir().rmdir(path));
+    QVERIFY(QFile::rename(aside, path));
+    unlock(Password);
+    QCOMPARE(m_vault->quickUnlockHours(), 6);
+}
+
+void QuickUnlockTest::aDanglingDeviceSecretKeepsTheSettings()
+{
+    enable(6);
+    m_vault->lock();
+    const QString path = Databases::deviceSecretPath();
+    const QString aside = path + QStringLiteral("-aside");
+    QVERIFY(QFile::rename(path, aside));
+    QVERIFY(QFile::link(m_home->filePath(QStringLiteral("missing")), path));
+    unlock(Password);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+    QVERIFY(!m_vault->saving());
+    m_vault->lock();
+
+    QVERIFY(QFile::remove(path));
     QVERIFY(QFile::rename(aside, path));
     unlock(Password);
     QCOMPARE(m_vault->quickUnlockHours(), 6);

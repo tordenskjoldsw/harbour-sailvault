@@ -4,6 +4,10 @@
 #include <QMetaObject>
 #include <QMutex>
 
+#include <cerrno>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "corebridge.h"
 #include "databasefile.h"
 #include "databases.h"
@@ -18,11 +22,19 @@ namespace {
 // 1 GiB, from adding up.
 QMutex keyDerivation;
 
+// Only a file that is certainly gone: QFile::exists() is also false for a
+// dangling link or when the check fails, and the settings would be removed.
+bool isMissing(const QString &path)
+{
+    struct stat info;
+    return ::lstat(QFile::encodeName(path).constData(), &info) != 0 && errno == ENOENT;
+}
+
 // Empty when there is none yet or it is damaged. The caller wipes secret.
 int readDeviceSecret(QByteArray &secret)
 {
     const QString path = Databases::deviceSecretPath();
-    if (!QFile::exists(path))
+    if (isMissing(path))
         return SV_OK;
     const int status = readBoundedFile(path, SV_DEVICE_SECRET_LENGTH, secret);
     if (status == SV_OK && secret.size() != SV_DEVICE_SECRET_LENGTH)
@@ -37,7 +49,7 @@ int readOrCreateDeviceSecret(QByteArray &secret)
     if (status != SV_OK || !secret.isEmpty())
         return status;
     const QString path = Databases::deviceSecretPath();
-    if (QFile::exists(path) && !QFile::remove(path))
+    if (::unlink(QFile::encodeName(path).constData()) != 0 && errno != ENOENT)
         return StatusFileUnwritable;
     secret = QByteArray(SV_DEVICE_SECRET_LENGTH, '\0');
     status = sv_device_secret_new(reinterpret_cast<uint8_t *>(secret.data()));
