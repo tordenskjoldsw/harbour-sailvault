@@ -760,6 +760,7 @@ fn secrets(database: &Database, file: &[u8], sealing: &FileKey) -> Secrets {
         .expect("seal");
     let mut secrets = vec![
         ("sealing composite key", sealing.bytes.clone()),
+        ("password", PASSWORD.to_vec()),
         ("password hash", password_hash.to_vec()),
         ("PIN key", pin_key.to_vec()),
         (
