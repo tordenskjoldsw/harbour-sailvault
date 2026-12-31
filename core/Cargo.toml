@@ -34,6 +34,9 @@ zeroize = { version = "1.8", features = ["derive"] }
 [dev-dependencies]
 # Already in the tree through argon2.
 blake2 = { version = "0.11", default-features = false }
+# HMAC-SHA1 for the software hardware key of the tests; the app itself only
+# takes the answers of a real key.
+sha1 = "0.10"
 
 [profile.release]
 # Unwinding across the C FFI boundary is undefined behavior.
