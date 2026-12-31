@@ -79,7 +79,7 @@ Sync::Sync(Vault *vault, QObject *parent)
             });
     m_delay->setSingleShot(true);
     m_delay->setInterval(SaveDelayMs);
-    connect(m_delay, &QTimer::timeout, this, &Sync::sync);
+    connect(m_delay, &QTimer::timeout, this, &Sync::start);
     connect(vault, &Vault::stateChanged, this, &Sync::onVaultStateChanged);
     connect(vault, &Vault::saved, this, &Sync::onSaved);
     connect(vault, &Vault::contentChanged, this, &Sync::updateConfigured);
@@ -90,7 +90,10 @@ Sync::Sync(Vault *vault, QObject *parent)
         switch (error) {
         case Vault::WrongCredentials:
         case Vault::InvalidKeyFile:
-            finish(OtherCredentials);
+            refuse(OtherCredentials);
+            break;
+        case Vault::KeyNeeded:
+            refuse(HardwareKeyNeeded);
             break;
         case Vault::NotKdbx:
         case Vault::Corrupted:
@@ -102,8 +105,14 @@ Sync::Sync(Vault *vault, QObject *parent)
         }
     });
     connect(vault, &Vault::saveFailed, this, [this]() {
-        if (m_waitingForSave)
-            finish(ServerProblem);
+        const bool keyNeeded = m_vault->error() == Vault::KeyNeeded;
+        // A sync about to start would only ask for the hardware key again;
+        // the next save starts one.
+        const bool pointless = keyNeeded && m_delay->isActive();
+        if (pointless)
+            m_delay->stop();
+        if (m_waitingForSave || pointless)
+            finish(keyNeeded ? HardwareKeyNeeded : ServerProblem);
     });
     // A download that arrived while the vault was busy is merged once it is
     // free again, and a save it could not start then starts.
@@ -116,11 +125,11 @@ Sync::Sync(Vault *vault, QObject *parent)
             merge(data, m_pendingEtag);
         } else if (m_waitingForSave) {
             m_vault->save();
+        } else if (m_setupChecked) {
+            storeSetup();
         }
     };
-    connect(vault, &Vault::savingChanged, this, resume);
-    connect(vault, &Vault::mergingChanged, this, resume);
-    connect(vault, &Vault::reportingChanged, this, resume);
+    connect(vault, &Vault::busyChanged, this, resume);
 }
 
 bool Sync::configured() const
@@ -264,7 +273,7 @@ void Sync::onVaultStateChanged()
 {
     if (m_vault->state() == Vault::Unlocked) {
         updateConfigured();
-        sync();
+        start();
     } else {
         stop();
     }
@@ -305,7 +314,9 @@ void Sync::stop()
     m_running = false;
     m_again = false;
     m_waitingForSave = false;
+    m_onRequest = false;
     m_pendingData.clear();
+    m_refusedEtag.clear();
     m_userId.clear();
     m_remote.clear();
     m_configuration.clear();
@@ -390,6 +401,14 @@ void Sync::remember()
 
 void Sync::sync()
 {
+    m_refusedEtag.clear();
+    m_onRequest = true;
+    start();
+    m_onRequest = m_running;
+}
+
+void Sync::start()
+{
     if (m_vault->state() != Vault::Unlocked || m_setupState == WaitingForBrowser
         || m_setupState == Checking)
         return;
@@ -468,7 +487,10 @@ void Sync::download()
                 uploadIfNeeded();
                 break;
             case NextcloudClient::Ok:
-                merge(data, etag);
+                if (!etag.isEmpty() && etag == m_refusedEtag)
+                    finish(m_refusedProblem);
+                else
+                    merge(data, etag);
                 break;
             default:
                 finish(problemOf(result, m_pin));
@@ -502,6 +524,10 @@ void Sync::uploadIfNeeded()
     // changes. save() does nothing while the vault is busy; onSaved() or the
     // end of that task goes on then.
     if (m_vault->dirty()) {
+        if (m_vault->savePutOff() && !m_onRequest) {
+            finish(HardwareKeyNeeded);
+            return;
+        }
         m_waitingForSave = true;
         m_vault->save();
         return;
@@ -586,10 +612,21 @@ void Sync::createFolders(const QStringList &folders)
                            });
 }
 
+// Another try with the same copy would only ask for the hardware key again.
+void Sync::refuse(Problem problem)
+{
+    if (Databases::hardwareKeySlot(m_vault->databaseName()) != 0) {
+        m_refusedEtag = m_pendingEtag;
+        m_refusedProblem = problem;
+    }
+    finish(problem);
+}
+
 void Sync::finish(Problem problem)
 {
     m_running = false;
     m_waitingForSave = false;
+    m_onRequest = false;
     m_pendingData.clear();
     if (problem == NoProblem) {
         m_lastSynced = QDateTime::currentDateTimeUtc();
@@ -598,6 +635,9 @@ void Sync::finish(Problem problem)
     m_state = problem == NoProblem ? Idle : Failed;
     m_problem = problem;
     emit stateChanged();
+    // Right after a refusal it would only ask for the hardware key again.
+    if (problem == HardwareKeyNeeded)
+        m_again = false;
     if (m_again) {
         m_again = false;
         scheduleSync();
@@ -698,7 +738,8 @@ void Sync::setUpManually(const QString &server, const QString &path, const QStri
 }
 
 // Checks the credentials and finds the user id, then stores the settings
-// in the database; the save that follows starts the first sync.
+// in the database once it is free; the save that follows starts the first
+// sync.
 void Sync::checkSetup()
 {
     NextcloudClient::Account account;
@@ -717,20 +758,28 @@ void Sync::checkSetup()
             failSetup(problemOf(result, m_setup.pin), [this]() { checkSetup(); });
             return;
         }
-        const QString server = m_setup.server.toString();
-        if (!m_vault->storeSyncSettings(server, m_setup.loginName, m_setup.appPassword,
-                                        m_setup.path, m_setup.pin)) {
-            failSetup(ServerProblem);
-            return;
-        }
-        confirm(configurationDigest(server.toUtf8(), m_setup.loginName.toUtf8(),
-                                    m_setup.path.toUtf8(), m_setup.pin));
         Q_UNUSED(id)
-        m_remote.clear();
-        wipeSetup();
-        setSetupState(SetupDone);
-        updateConfigured();
+        m_setupChecked = true;
+        if (!m_vault->busy())
+            storeSetup();
     });
+}
+
+void Sync::storeSetup()
+{
+    m_setupChecked = false;
+    const QString server = m_setup.server.toString();
+    if (!m_vault->storeSyncSettings(server, m_setup.loginName, m_setup.appPassword, m_setup.path,
+                                    m_setup.pin)) {
+        failSetup(ServerProblem);
+        return;
+    }
+    confirm(configurationDigest(server.toUtf8(), m_setup.loginName.toUtf8(),
+                                m_setup.path.toUtf8(), m_setup.pin));
+    m_remote.clear();
+    wipeSetup();
+    setSetupState(SetupDone);
+    updateConfigured();
 }
 
 void Sync::failSetup(Problem problem, const std::function<void()> &retry)
@@ -754,6 +803,7 @@ void Sync::abortSync()
     m_delay->stop();
     m_client->abortAll();
     m_waitingForSave = false;
+    m_onRequest = false;
     m_pendingData.clear();
     if (m_running) {
         m_running = false;
@@ -792,5 +842,6 @@ void Sync::wipeSetup()
     m_client->cancelLogin();
     secureWipe(m_setup.appPassword);
     m_setup = Setup();
+    m_setupChecked = false;
     m_retry = nullptr;
 }

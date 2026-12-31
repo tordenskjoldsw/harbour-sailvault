@@ -18,6 +18,8 @@ public:
 
     // Whether a ticket is held whose deadline has not passed.
     bool ready() const;
+    // Whether the ticket needs the hardware key besides the PIN.
+    bool usesHardwareKey() const;
     void hold(CoreTicket ticket, long long deadlineMs);
     // Null when none is held or its deadline has passed.
     CoreTicket take();

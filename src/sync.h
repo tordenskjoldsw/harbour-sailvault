@@ -65,7 +65,9 @@ public:
         InvalidServer,
         LoginExpired,
         // The configuration was not set up or confirmed on this device.
-        Unconfirmed
+        Unconfirmed,
+        // The step needs the hardware key, and it was not held to the phone.
+        HardwareKeyNeeded
     };
     Q_ENUM(Problem)
 
@@ -118,6 +120,7 @@ public:
     // Accepts the certificate waiting for confirmation, pins it and repeats
     // the step that met it.
     Q_INVOKABLE void trustCertificate();
+    // Asks for the hardware key again for a copy it was refused for.
     Q_INVOKABLE void sync();
 
 signals:
@@ -135,6 +138,7 @@ private:
         QByteArray pin;
     };
 
+    void start();
     void onVaultStateChanged();
     void onSaved();
     void stop();
@@ -152,6 +156,7 @@ private:
     void uploadIfNeeded();
     void upload();
     void createFolders(const QStringList &folders);
+    void refuse(Problem problem);
     void finish(Problem problem);
     Problem problemOf(NextcloudClient::Result result, const QByteArray &pin);
     void remember();
@@ -160,6 +165,7 @@ private:
     QString settingsGroup() const;
 
     void checkSetup();
+    void storeSetup();
     void failSetup(Problem problem, const std::function<void()> &retry = nullptr);
     void setSetupState(SetupState state, Problem problem = NoProblem);
     void wipeSetup();
@@ -191,12 +197,20 @@ private:
     QByteArray m_mergedEtag;
     QByteArray m_digestBeforeMerge;
     bool m_waitingForSave = false;
+    // The user asked for this sync, so it may ask for the hardware key.
+    bool m_onRequest = false;
     QByteArray m_pendingData;
     QByteArray m_pendingEtag;
+    // The copy the user did not bring the hardware key for, or that did not
+    // open with it; only a sync on request asks again.
+    QByteArray m_refusedEtag;
+    Problem m_refusedProblem = NoProblem;
 
     SetupState m_setupState = SetupIdle;
     Problem m_setupProblem = NoProblem;
     Setup m_setup;
+    // The checked setup is stored once the vault is free.
+    bool m_setupChecked = false;
     QByteArray m_fingerprint;
     bool m_certificateReplaced = false;
     std::function<void()> m_retry;

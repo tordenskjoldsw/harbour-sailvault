@@ -74,8 +74,10 @@ bool readsBackAs(int fd, const QByteArray &data)
 // descriptor. POSIX calls keep QFile's buffers from holding unwiped copies.
 // A leftover file or a symlink another app planted at tempPath is removed
 // first, and O_EXCL | O_NOFOLLOW refuses anything that appears there in
-// between, so the write never follows a link.
-bool writeTemporary(const QString &tempPath, mode_t mode, const QByteArray &data)
+// between, so the write never follows a link. A copy gets the modification
+// time of the file it was made from.
+bool writeTemporary(const QString &tempPath, mode_t mode, const QByteArray &data,
+                    const timespec *modified = nullptr)
 {
     const QByteArray name = QFile::encodeName(tempPath);
     if (::unlink(name.constData()) != 0 && errno != ENOENT)
@@ -84,8 +86,9 @@ bool writeTemporary(const QString &tempPath, mode_t mode, const QByteArray &data
                           mode);
     if (fd < 0)
         return false;
-    const bool written = ::fchmod(fd, mode) == 0 && writeAll(fd, data) && ::fsync(fd) == 0
-        && readsBackAs(fd, data);
+    const timespec times[2] = {{0, UTIME_OMIT}, modified ? *modified : timespec{0, UTIME_OMIT}};
+    const bool written = ::fchmod(fd, mode) == 0 && writeAll(fd, data)
+        && ::futimens(fd, times) == 0 && ::fsync(fd) == 0 && readsBackAs(fd, data);
     return ::close(fd) == 0 && written;
 }
 
@@ -107,34 +110,122 @@ QString temporaryBackupPath(const QString &databasePath, const QDir &backupDir)
                               + QStringLiteral(".sailvault-tmp"));
 }
 
-// Backups are named after the database with a UTC timestamp, so sorting by
-// name sorts by age. A version another program wrote is replaced without a
-// merge, so its backup is marked and stays out of the rotation. A backup gets
-// its name once it is complete: a partial one would push out a good one.
-bool backUp(const QString &databasePath, const QByteArray &current, const QString &backupDir,
-            bool changedElsewhere)
+// Cannot be the name of another database's kept version or backup: those end
+// in the same suffix once more, or in a timestamp.
+QString keptPath(const QString &databasePath, const QString &backupDir, KeptVersion kept)
 {
-    QDir dir(backupDir);
+    return QDir(backupDir).filePath(QFileInfo(databasePath).completeBaseName()
+                                    + (kept == KeptVersion::Opened
+                                           ? QStringLiteral("-opened.kdbx")
+                                           : QStringLiteral("-replaced.kdbx")));
+}
+
+// Holds the file that bringBack replaces until it is the version Replaced.
+QString replacingPath(const QString &databasePath, const QString &backupDir)
+{
+    return QDir(backupDir).filePath(QFileInfo(databasePath).completeBaseName()
+                                    + QStringLiteral(".sailvault-replacing"));
+}
+
+bool removeIfPresent(const QByteArray &name)
+{
+    return ::unlink(name.constData()) == 0 || errno == ENOENT;
+}
+
+// Finishes what bringBack was cut off from. As long as the name still links
+// to the database file, nothing was replaced. A save and the database list
+// may both get here: what the other one finished is no failure.
+bool settleReplaced(const QString &databasePath, const QString &backupDir)
+{
+    const QByteArray replacing = QFile::encodeName(replacingPath(databasePath, backupDir));
+    struct stat replaced;
+    if (::stat(replacing.constData(), &replaced) != 0)
+        return errno == ENOENT;
+    struct stat current;
+    if (::stat(QFile::encodeName(databasePath).constData(), &current) == 0
+        && current.st_dev == replaced.st_dev && current.st_ino == replaced.st_ino)
+        return removeIfPresent(replacing);
+    const QString replacedPath = keptPath(databasePath, backupDir, KeptVersion::Replaced);
+    if (::rename(replacing.constData(), QFile::encodeName(replacedPath).constData()) != 0
+        && errno != ENOENT)
+        return false;
+    // A rename between two links to the same file leaves both.
+    return removeIfPresent(replacing) && syncDirectory(backupDir);
+}
+
+// A backup gets its name once it is complete: a partial one would take the
+// place of a good one.
+bool writeBackup(const QString &databasePath, const QByteArray &data, const QString &backupDir,
+                 const QString &backupPath, const timespec *modified = nullptr)
+{
+    const QDir dir(backupDir);
     if (!dir.mkpath(QStringLiteral(".")))
         return false;
-    const QString base = QFileInfo(databasePath).completeBaseName();
-    const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
-    const QString suffix = changedElsewhere ? QStringLiteral("-changed-elsewhere.kdbx")
-                                            : QStringLiteral(".kdbx");
-    const QString backupPath = dir.filePath(base + QLatin1Char('-') + stamp + suffix);
     const QString tempPath = temporaryBackupPath(databasePath, dir);
-    if (!writeTemporary(tempPath, S_IRUSR | S_IWUSR, current)
+    if (!writeTemporary(tempPath, S_IRUSR | S_IWUSR, data, modified)
         || ::rename(QFile::encodeName(tempPath).constData(),
                     QFile::encodeName(backupPath).constData()) != 0) {
         QFile::remove(tempPath);
         return false;
     }
+    return true;
+}
 
+// Backups are named after the database with a UTC timestamp, so sorting by
+// name sorts by age. A version another program wrote is replaced without a
+// merge, so its backup is marked and stays out of the rotation.
+bool backUp(const QString &databasePath, const QByteArray &current, const QString &backupDir,
+            bool changedElsewhere)
+{
+    QDir dir(backupDir);
     QStringList backups = dir.entryList(QDir::Files, QDir::Name)
                               .filter(backupPattern(databasePath, false));
+    // Tries that fail after the backup do not fill the rotation with copies.
+    QByteArray newest;
+    if (!changedElsewhere && !backups.isEmpty()
+        && readBoundedFile(dir.filePath(backups.last()), MaxDatabaseBytes, newest) == SV_OK
+        && newest == current)
+        return syncDirectory(backupDir);
+    const QString base = QFileInfo(databasePath).completeBaseName();
+    const QString stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
+    const QString suffix = changedElsewhere ? QStringLiteral("-changed-elsewhere.kdbx")
+                                            : QStringLiteral(".kdbx");
+    const QString backupPath = dir.filePath(base + QLatin1Char('-') + stamp + suffix);
+    if (!writeBackup(databasePath, current, backupDir, backupPath))
+        return false;
+
+    backups = dir.entryList(QDir::Files, QDir::Name).filter(backupPattern(databasePath, false));
     while (backups.size() > BackupsToKeep)
         dir.remove(backups.takeFirst());
     return syncDirectory(backupDir);
+}
+
+bool keep(const QString &databasePath, const QByteArray &data, const QString &backupDir,
+          KeptVersion kept, const timespec *modified)
+{
+    return writeBackup(databasePath, data, backupDir, keptPath(databasePath, backupDir, kept),
+                       modified)
+        && syncDirectory(backupDir);
+}
+
+// The new content keeps the database file's permissions.
+int replaceFile(const QString &path, const QByteArray &data, const timespec *modified = nullptr)
+{
+    struct stat info;
+    if (::stat(QFile::encodeName(path).constData(), &info) != 0)
+        return StatusFileUnwritable;
+    const QString tempPath = path + QStringLiteral(".sailvault-tmp");
+    if (!writeTemporary(tempPath, info.st_mode & 0777, data, modified)
+        || ::rename(QFile::encodeName(tempPath).constData(),
+                    QFile::encodeName(path).constData()) != 0) {
+        QFile::remove(tempPath);
+        return StatusFileUnwritable;
+    }
+    // The file holds the new content once renamed. A failed directory sync
+    // only leaves the rename less durable; reporting a failure would keep
+    // the old digest and flag the next save as a change by another program.
+    syncDirectory(QFileInfo(path).absolutePath());
+    return SV_OK;
 }
 
 // Only regular files are read: a FIFO planted under a picked name would
@@ -209,32 +300,89 @@ QByteArray fileDigest(const QByteArray &data)
 }
 
 int writeDatabaseFile(const QString &path, const QByteArray &data, const QString &backupDir,
-                      const QByteArray &expectedDigest, bool &replacedChangedFile)
+                      const QByteArray &expectedDigest, const QByteArray &openedDigest,
+                      bool &replacedChangedFile)
 {
+    // Read before the content: a change in between makes the copies look
+    // different from the file, never the same.
+    struct stat info;
+    if (::stat(QFile::encodeName(path).constData(), &info) != 0)
+        return StatusFileUnreadable;
     QByteArray current;
     const int status = readBoundedFile(path, MaxDatabaseBytes, current);
     if (status != SV_OK)
         return status;
-    replacedChangedFile = fileDigest(current) != expectedDigest;
-    if (!backUp(path, current, backupDir, replacedChangedFile))
+    const QByteArray digest = fileDigest(current);
+    replacedChangedFile = digest != expectedDigest;
+    // The rotation comes last: tries that fail before it do not fill it.
+    if (!settleReplaced(path, backupDir)
+        || (digest == openedDigest
+         && !keep(path, current, backupDir, KeptVersion::Opened, &info.st_mtim))
+        || !backUp(path, current, backupDir, replacedChangedFile))
         return StatusFileUnwritable;
+    return replaceFile(path, data);
+}
 
-    // The replacement keeps the database file's permissions.
+bool keepOpenedVersion(const QString &path, const QByteArray &data, const QString &backupDir)
+{
+    return keep(path, data, backupDir, KeptVersion::Opened, nullptr);
+}
+
+bool differsFromKept(const QString &path, const QString &backupDir, KeptVersion kept)
+{
+    settleReplaced(path, backupDir);
+    struct stat version;
+    struct stat current;
+    return ::stat(QFile::encodeName(keptPath(path, backupDir, kept)).constData(), &version) == 0
+        && ::stat(QFile::encodeName(path).constData(), &current) == 0
+        && (version.st_size != current.st_size
+            || version.st_mtim.tv_sec != current.st_mtim.tv_sec
+            || version.st_mtim.tv_nsec != current.st_mtim.tv_nsec);
+}
+
+int bringBack(const QString &path, const QString &backupDir, KeptVersion kept)
+{
+    if (!settleReplaced(path, backupDir))
+        return StatusFileUnwritable;
+    const QString versionPath = keptPath(path, backupDir, kept);
     struct stat info;
-    if (::stat(QFile::encodeName(path).constData(), &info) != 0)
+    if (::stat(QFile::encodeName(versionPath).constData(), &info) != 0)
+        return StatusFileUnreadable;
+    QByteArray version;
+    int status = readBoundedFile(versionPath, MaxDatabaseBytes, version);
+    if (status != SV_OK)
+        return status;
+
+    // A second name keeps the present file through the replacement, and
+    // settleReplaced finds it when the app is killed in between.
+    const QByteArray name = QFile::encodeName(path);
+    const QByteArray replacing = QFile::encodeName(replacingPath(path, backupDir));
+    if (::link(name.constData(), replacing.constData()) != 0)
         return StatusFileUnwritable;
-    const QString tempPath = path + QStringLiteral(".sailvault-tmp");
-    if (!writeTemporary(tempPath, info.st_mode & 0777, data)
-        || ::rename(QFile::encodeName(tempPath).constData(),
-                    QFile::encodeName(path).constData()) != 0) {
-        QFile::remove(tempPath);
-        return StatusFileUnwritable;
+    status = syncDirectory(backupDir) ? replaceFile(path, version, &info.st_mtim)
+                                      : int(StatusFileUnwritable);
+    if (status != SV_OK) {
+        ::unlink(replacing.constData());
+        return status;
     }
-    // The file holds the new content once renamed. A failed directory sync
-    // only leaves the rename less durable; reporting a failure would keep
-    // the old digest and flag the next save as a change by another program.
+    if (settleReplaced(path, backupDir))
+        return SV_OK;
+    // Without its name as a kept version the present file goes back.
+    if (::rename(replacing.constData(), name.constData()) != 0)
+        return SV_OK;
     syncDirectory(QFileInfo(path).absolutePath());
-    return SV_OK;
+    return StatusFileUnwritable;
+}
+
+bool removeKeptVersions(const QString &path, const QString &backupDir)
+{
+    bool removed = true;
+    for (const KeptVersion kept : {KeptVersion::Opened, KeptVersion::Replaced}) {
+        const QString version = keptPath(path, backupDir, kept);
+        removed = (!QFileInfo::exists(version) || QFile::remove(version)) && removed;
+    }
+    const QString replacing = replacingPath(path, backupDir);
+    return (!QFileInfo::exists(replacing) || QFile::remove(replacing)) && removed;
 }
 
 int createNewFile(const QString &path, const QByteArray &data)
@@ -266,5 +414,6 @@ bool removeBackups(const QString &databasePath, const QString &backupDir)
     for (const QString &backup : backups)
         removed = dir.remove(backup) && removed;
     const QString tempPath = temporaryBackupPath(databasePath, dir);
-    return (!QFile::exists(tempPath) || QFile::remove(tempPath)) && removed;
+    return (!QFile::exists(tempPath) || QFile::remove(tempPath))
+        && removeKeptVersions(databasePath, backupDir) && removed;
 }

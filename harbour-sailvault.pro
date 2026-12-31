@@ -12,6 +12,7 @@ HEADERS += \
     src/databases.h \
     src/entrylistmodel.h \
     src/importer.h \
+    src/keycontact.h \
     src/nextcloud.h \
     src/nfckey.h \
     src/passwordstrength.h \
@@ -29,6 +30,7 @@ SOURCES += \
     src/databases.cpp \
     src/entrylistmodel.cpp \
     src/importer.cpp \
+    src/keycontact.cpp \
     src/main.cpp \
     src/nextcloud.cpp \
     src/nfckey.cpp \

@@ -1,6 +1,8 @@
 #include "vaulttasks.h"
 
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QMutex>
 
@@ -12,6 +14,7 @@
 #include "databasefile.h"
 #include "databases.h"
 #include "estimator.h"
+#include "keycontact.h"
 #include "vault.h"
 #include "wipedstack.h"
 
@@ -21,6 +24,8 @@ namespace {
 // opened. One key derivation at a time keeps the memory they need, up to
 // 1 GiB, from adding up.
 QMutex keyDerivation;
+// Two tasks that both miss the device secret must not replace each other's.
+QMutex deviceSecret;
 
 // Only a file that is certainly gone: QFile::exists() is also false for a
 // dangling link or when the check fails, and the settings would be removed.
@@ -45,11 +50,14 @@ int readDeviceSecret(QByteArray &secret)
 // As readDeviceSecret, but creates a missing or damaged one.
 int readOrCreateDeviceSecret(QByteArray &secret)
 {
+    const QMutexLocker locker(&deviceSecret);
     int status = readDeviceSecret(secret);
     if (status != SV_OK || !secret.isEmpty())
         return status;
     const QString path = Databases::deviceSecretPath();
-    if (::unlink(QFile::encodeName(path).constData()) != 0 && errno != ENOENT)
+    // The first database that is added may need the secret before it is stored.
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())
+        || (::unlink(QFile::encodeName(path).constData()) != 0 && errno != ENOENT))
         return StatusFileUnwritable;
     secret = QByteArray(SV_DEVICE_SECRET_LENGTH, '\0');
     status = sv_device_secret_new(reinterpret_cast<uint8_t *>(secret.data()));
@@ -57,21 +65,33 @@ int readOrCreateDeviceSecret(QByteArray &secret)
 }
 
 int openWith(const QByteArray &data, const QByteArray &keyFile, const QByteArray &password,
-             bool hasPassword, SvDatabase **database)
+             bool hasPassword, const SvKeyRequest *request, SvDatabase **database)
 {
+    if (request)
+        return sv_database_open_with_key(
+            bytePointer(data), static_cast<size_t>(data.size()), bytePointer(password),
+            static_cast<size_t>(password.size()), hasPassword, bytePointer(keyFile),
+            static_cast<size_t>(keyFile.size()), request, database);
     return sv_database_open(bytePointer(data), static_cast<size_t>(data.size()),
                             bytePointer(password), static_cast<size_t>(password.size()),
                             hasPassword, bytePointer(keyFile), static_cast<size_t>(keyFile.size()),
                             database);
 }
 
+// Reads the database, unless file already holds it with the answers of its
+// hardware key.
+int readUnlessAnswered(const QString &databasePath, AnsweredFile &file)
+{
+    return file.request ? SV_OK : readBoundedFile(databasePath, MaxDatabaseBytes, file.data);
+}
+
 // Reads the database and the key file, if there is one, and runs the KDF.
 // The caller wipes keyFile.
 int readAndOpen(const QString &databasePath, const QString &keyFilePath,
-                const QByteArray &password, SvDatabase **database, QByteArray &data,
+                const QByteArray &password, SvDatabase **database, AnsweredFile &file,
                 QByteArray &keyFile)
 {
-    int status = readBoundedFile(databasePath, MaxDatabaseBytes, data);
+    int status = readUnlessAnswered(databasePath, file);
     if (status == SV_OK && !keyFilePath.isEmpty())
         status = readBoundedFile(keyFilePath, MaxKeyFileBytes, keyFile);
     if (status != SV_OK)
@@ -79,17 +99,26 @@ int readAndOpen(const QString &databasePath, const QString &keyFilePath,
     // KDBX distinguishes "no password" from an empty one. Like KeePassXC,
     // an empty field means no password, and a failed attempt is retried
     // with an empty password.
-    status = openWith(data, keyFile, password, !password.isEmpty(), database);
+    const SvKeyRequest *request = file.request.get();
+    status = openWith(file.data, keyFile, password, !password.isEmpty(), request, database);
     if (status == SV_INVALID_CREDENTIALS && password.isEmpty())
-        status = openWith(data, keyFile, password, true, database);
+        status = openWith(file.data, keyFile, password, true, request, database);
     return status;
+}
+
+// With a request the KDF seed is the one the hardware key answered for.
+int saveWith(const SvDatabase *database, SvKeyRequest *request, SvBytes *file)
+{
+    return request ? sv_database_save_with_key(database, request, file)
+                   : sv_database_save(database, file);
 }
 
 // Hands the unlocked handle to the vault, or frees it when the result is no
 // longer wanted. A later save compares the file against digest to notice
-// changes by other programs.
+// changes by other programs. opened: the stored file was unlocked as it is,
+// not written from memory.
 void deliver(Vault *vault, const std::atomic_bool &cancelled, int attempt, int status,
-             CoreDatabase database, const QByteArray &digest)
+             CoreDatabase database, const QByteArray &digest, bool opened)
 {
     if (status != SV_OK)
         database.reset();
@@ -97,22 +126,67 @@ void deliver(Vault *vault, const std::atomic_bool &cancelled, int attempt, int s
         && QMetaObject::invokeMethod(vault, "onUnlockFinished", Qt::QueuedConnection,
                                      Q_ARG(int, attempt), Q_ARG(int, status),
                                      Q_ARG(qulonglong, reinterpret_cast<qulonglong>(database.get())),
-                                     Q_ARG(QByteArray, status == SV_OK ? digest : QByteArray()));
+                                     Q_ARG(QByteArray, status == SV_OK ? digest : QByteArray()),
+                                     Q_ARG(bool, opened));
     if (delivered)
         database.release();
 }
 
 } // namespace
 
+bool isKdbx3(const QByteArray &data)
+{
+    uint16_t major = 0;
+    uint16_t minor = 0;
+    return sv_kdbx_version(bytePointer(data), static_cast<size_t>(data.size()), &major, &minor)
+            == SV_OK
+        && major == 3;
+}
+
+KeyRequestTask::KeyRequestTask(KeyContact *contact, int run, const QString &path,
+                               const QByteArray &data, bool forSave)
+    : m_contact(contact)
+    , m_run(run)
+    , m_path(path)
+    , m_data(data)
+    , m_forSave(forSave)
+{
+}
+
+void KeyRequestTask::run()
+{
+    SvKeyRequest *created = nullptr;
+    QByteArray secret;
+    int status = m_path.isEmpty() ? SV_OK : readBoundedFile(m_path, MaxDatabaseBytes, m_data);
+    if (status == SV_OK && !m_path.isEmpty() && m_data.isEmpty())
+        status = SV_NOT_KDBX;
+    if (status == SV_OK)
+        status = readOrCreateDeviceSecret(secret);
+    if (status == SV_OK)
+        status = sv_key_request_new(bytePointer(m_data), static_cast<size_t>(m_data.size()),
+                                    bytePointer(secret), static_cast<size_t>(secret.size()),
+                                    m_forSave, &created);
+    secureWipe(secret);
+    if (status == SV_UNSUPPORTED_FORMAT && isKdbx3(m_data))
+        status = StatusKdbx3HardwareKey;
+    CoreKeyRequest request(created);
+    if (QMetaObject::invokeMethod(m_contact, "onRequestReady", Qt::QueuedConnection,
+                                  Q_ARG(int, m_run), Q_ARG(int, status),
+                                  Q_ARG(qulonglong, reinterpret_cast<qulonglong>(request.get())),
+                                  Q_ARG(QByteArray, m_data)))
+        request.release();
+}
+
 UnlockTask::UnlockTask(Vault *vault, std::shared_ptr<std::atomic_bool> cancelled, int attempt,
                        const QString &databasePath, const QString &keyFilePath,
-                       QByteArray password)
+                       QByteArray password, AnsweredFile answered)
     : m_vault(vault)
     , m_cancelled(std::move(cancelled))
     , m_attempt(attempt)
     , m_databasePath(databasePath)
     , m_keyFilePath(keyFilePath)
     , m_password(std::move(password))
+    , m_answered(std::move(answered))
 {
 }
 
@@ -124,25 +198,27 @@ UnlockTask::~UnlockTask()
 void UnlockTask::run()
 {
     SvDatabase *opened = nullptr;
-    QByteArray data;
     QByteArray keyFile;
-    const int status = readAndOpen(m_databasePath, m_keyFilePath, m_password, &opened, data,
-                                   keyFile);
+    int status = readAndOpen(m_databasePath, m_keyFilePath, m_password, &opened, m_answered,
+                             keyFile);
     CoreDatabase database(opened);
     secureWipe(m_password);
     secureWipe(keyFile);
-    deliver(m_vault, *m_cancelled, m_attempt, status, std::move(database), fileDigest(data));
+    m_answered.request.reset();
+    deliver(m_vault, *m_cancelled, m_attempt, status, std::move(database),
+            fileDigest(m_answered.data), true);
 }
 
 PinUnlockTask::PinUnlockTask(Vault *vault, std::shared_ptr<std::atomic_bool> cancelled,
                              int attempt, const QString &databasePath, CoreTicket ticket,
-                             QByteArray pin)
+                             QByteArray pin, AnsweredFile answered)
     : m_vault(vault)
     , m_cancelled(std::move(cancelled))
     , m_attempt(attempt)
     , m_databasePath(databasePath)
     , m_ticket(std::move(ticket))
     , m_pin(std::move(pin))
+    , m_answered(std::move(answered))
 {
 }
 
@@ -154,15 +230,21 @@ PinUnlockTask::~PinUnlockTask()
 void PinUnlockTask::run()
 {
     SvDatabase *opened = nullptr;
-    QByteArray data;
-    int status = readBoundedFile(m_databasePath, MaxDatabaseBytes, data);
-    if (status == SV_OK)
+    const QByteArray &data = m_answered.data;
+    int status = readUnlessAnswered(m_databasePath, m_answered);
+    if (status == SV_OK && m_answered.request)
+        status = sv_ticket_open_with_key(m_ticket.release(), bytePointer(data),
+                                         static_cast<size_t>(data.size()), bytePointer(m_pin),
+                                         static_cast<size_t>(m_pin.size()),
+                                         m_answered.request.get(), &opened);
+    else if (status == SV_OK)
         status = sv_ticket_open(m_ticket.release(), bytePointer(data),
                                 static_cast<size_t>(data.size()), bytePointer(m_pin),
                                 static_cast<size_t>(m_pin.size()), &opened);
     CoreDatabase database(opened);
     secureWipe(m_pin);
-    deliver(m_vault, *m_cancelled, m_attempt, status, std::move(database), fileDigest(data));
+    m_answered.request.reset();
+    deliver(m_vault, *m_cancelled, m_attempt, status, std::move(database), fileDigest(data), true);
 }
 
 QuickUnlockTask::QuickUnlockTask(Vault *vault, int attempt, CoreStoredQuickUnlock stored)
@@ -229,12 +311,15 @@ void PinTask::run()
 }
 
 SaveTask::SaveTask(Vault *vault, int attempt, const SvDatabase *database,
-                   const QString &databasePath, const QByteArray &expectedDigest)
+                   const QString &databasePath, const QByteArray &expectedDigest,
+                   const QByteArray &openedDigest, CoreKeyRequest request)
     : m_vault(vault)
     , m_attempt(attempt)
     , m_database(database)
     , m_databasePath(databasePath)
     , m_expectedDigest(expectedDigest)
+    , m_openedDigest(openedDigest)
+    , m_request(std::move(request))
 {
 }
 
@@ -244,13 +329,14 @@ void SaveTask::run()
     int status;
     {
         const QMutexLocker locker(&keyDerivation);
-        status = sv_database_save(m_database, file.out());
+        status = saveWith(m_database, m_request.get(), file.out());
     }
+    m_request.reset();
     QByteArray digest;
     bool replacedChangedFile = false;
     if (status == SV_OK) {
         status = writeDatabaseFile(m_databasePath, file.view(), Databases::backupDirectory(),
-                                   m_expectedDigest, replacedChangedFile);
+                                   m_expectedDigest, m_openedDigest, replacedChangedFile);
         digest = fileDigest(file.view());
     }
     QMetaObject::invokeMethod(m_vault, "onSaveFinished", Qt::QueuedConnection,
@@ -310,22 +396,23 @@ MergeTask::MergeTask(Vault *vault, int attempt, const SvDatabase *database, cons
 {
 }
 
-MergeTask::MergeTask(Vault *vault, int attempt, const SvDatabase *database, QByteArray data)
+MergeTask::MergeTask(Vault *vault, int attempt, const SvDatabase *database, AnsweredFile file)
     : m_vault(vault)
     , m_attempt(attempt)
     , m_database(database)
-    , m_data(std::move(data))
+    , m_answered(std::move(file))
 {
 }
 
 MergeTask::MergeTask(Vault *vault, int attempt, const QString &path, QByteArray password,
-                     const QString &keyFilePath)
+                     const QString &keyFilePath, AnsweredFile answered)
     : m_vault(vault)
     , m_attempt(attempt)
     , m_database(nullptr)
     , m_path(path)
     , m_password(std::move(password))
     , m_keyFilePath(keyFilePath)
+    , m_answered(std::move(answered))
 {
 }
 
@@ -338,17 +425,20 @@ void MergeTask::run()
 {
     const QMutexLocker locker(&keyDerivation);
     SvDatabase *opened = nullptr;
-    QByteArray data;
     int status;
     if (m_database) {
-        data = m_data;
-        status = m_path.isEmpty() ? SV_OK : readBoundedFile(m_path, MaxDatabaseBytes, data);
-        if (status == SV_OK)
+        const QByteArray &data = m_answered.data;
+        status = m_path.isEmpty() ? SV_OK : readUnlessAnswered(m_path, m_answered);
+        if (status == SV_OK && m_answered.request)
+            status = sv_database_open_like_with_key(m_database, bytePointer(data),
+                                                    static_cast<size_t>(data.size()),
+                                                    m_answered.request.get(), &opened);
+        else if (status == SV_OK)
             status = sv_database_open_like(m_database, bytePointer(data),
                                            static_cast<size_t>(data.size()), &opened);
     } else {
         QByteArray keyFile;
-        status = readAndOpen(m_path, m_keyFilePath, m_password, &opened, data, keyFile);
+        status = readAndOpen(m_path, m_keyFilePath, m_password, &opened, m_answered, keyFile);
         secureWipe(keyFile);
     }
     CoreDatabase database(opened);
@@ -357,13 +447,17 @@ void MergeTask::run()
     // fail; a database that is no longer wanted is freed by the slot.
     if (QMetaObject::invokeMethod(m_vault, "onMergeOpened", Qt::QueuedConnection,
                                   Q_ARG(int, m_attempt), Q_ARG(int, status),
-                                  Q_ARG(qulonglong, reinterpret_cast<qulonglong>(database.get()))))
+                                  Q_ARG(qulonglong, reinterpret_cast<qulonglong>(database.get())),
+                                  Q_ARG(qulonglong,
+                                        reinterpret_cast<qulonglong>(m_answered.request.get())))) {
         database.release();
+        m_answered.request.release();
+    }
 }
 
 AddTask::AddTask(Vault *vault, std::shared_ptr<std::atomic_bool> cancelled, int attempt,
                  const QString &databasePath, const QString &keyFilePath, const QString &name,
-                 QByteArray password, uint32_t kdfLevel)
+                 QByteArray password, uint32_t kdfLevel, int keySlot, AnsweredFile answered)
     : m_vault(vault)
     , m_cancelled(std::move(cancelled))
     , m_attempt(attempt)
@@ -372,6 +466,8 @@ AddTask::AddTask(Vault *vault, std::shared_ptr<std::atomic_bool> cancelled, int 
     , m_name(name)
     , m_password(std::move(password))
     , m_kdfLevel(kdfLevel)
+    , m_keySlot(keySlot)
+    , m_answered(std::move(answered))
 {
 }
 
@@ -383,9 +479,9 @@ AddTask::~AddTask()
 void AddTask::run()
 {
     SvDatabase *opened = nullptr;
-    QByteArray data;
     QByteArray keyFile;
-    int status = readAndOpen(m_databasePath, m_keyFilePath, m_password, &opened, data, keyFile);
+    int status = readAndOpen(m_databasePath, m_keyFilePath, m_password, &opened, m_answered,
+                             keyFile);
     CoreDatabase database(opened);
     secureWipe(m_password);
     bool fromKdbx3 = false;
@@ -398,21 +494,36 @@ void AddTask::run()
     if (status == SV_OK)
         status = sv_database_disable_quick_unlock(database.get(), &hadPin);
     const bool rewritten = fromKdbx3 || hadPin;
+    // Nobody can tell whether the hardware key answered rightly for the file
+    // written here, but the original did open.
+    const bool unproven = rewritten && m_answered.request;
     CoreBytes saved;
     if (status == SV_OK && rewritten)
-        status = sv_database_save(database.get(), saved.out());
-    const QByteArray file = rewritten ? saved.view() : data;
+        status = saveWith(database.get(), m_answered.request.get(), saved.out());
+    m_answered.request.reset();
+    const QByteArray file = rewritten ? saved.view() : m_answered.data;
     // Only a database the credentials open is stored, together with the key
     // file that opened it. The key file goes first: a database without it
     // could not be opened, a leftover key file is removed by the next claim.
     if (status == SV_OK)
         status = Databases::claim(m_name);
+    const bool claimed = status == SV_OK;
     if (status == SV_OK && !keyFile.isEmpty())
         status = createNewFile(Databases::keyFilePath(m_name), keyFile);
     secureWipe(keyFile);
+    if (status == SV_OK && !Databases::setHardwareKeySlot(m_name, m_keySlot))
+        status = StatusFileUnwritable;
+    const QString path = Databases::databasePath(m_name);
+    if (status == SV_OK && unproven
+        && !keepOpenedVersion(path, m_answered.data, Databases::backupDirectory()))
+        status = StatusFileUnwritable;
     if (status == SV_OK)
-        status = createNewFile(Databases::databasePath(m_name), file);
-    deliver(m_vault, *m_cancelled, m_attempt, status, std::move(database), fileDigest(file));
+        status = createNewFile(path, file);
+    // Claiming the name again removes what was stored for it.
+    if (claimed && status != SV_OK)
+        Databases::claim(m_name);
+    deliver(m_vault, *m_cancelled, m_attempt, status, std::move(database), fileDigest(file),
+            !rewritten);
 }
 
 CreateTask::CreateTask(Vault *vault, std::shared_ptr<std::atomic_bool> cancelled, int attempt,
@@ -446,5 +557,5 @@ void CreateTask::run()
     if (status == SV_OK)
         status = createNewFile(Databases::databasePath(m_name), file.view());
     deliver(m_vault, *m_cancelled, m_attempt, status, std::move(database),
-            fileDigest(file.view()));
+            fileDigest(file.view()), false);
 }

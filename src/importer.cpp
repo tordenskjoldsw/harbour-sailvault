@@ -149,7 +149,7 @@ Importer::Importer(Vault *vault, QObject *parent)
     , m_cancelled(std::make_shared<std::atomic_bool>(false))
 {
     connect(m_vault, &Vault::stateChanged, this, &Importer::onVaultStateChanged);
-    connect(m_vault, &Vault::savingChanged, this, &Importer::onSavingChanged);
+    connect(m_vault, &Vault::busyChanged, this, &Importer::onVaultBusyChanged);
 }
 
 Importer::~Importer()
@@ -230,11 +230,11 @@ void Importer::onReadFinished(int attempt, int status, qulonglong handle)
     addPendingImport();
 }
 
-// An edit made while the export was read may still be saving; the vault
-// takes no changes until that save is done.
+// The vault may be busy, such as with an edit made while the export was
+// read, and takes no import until that is done.
 void Importer::addPendingImport()
 {
-    if (!m_pending || m_vault->saving())
+    if (!m_pending || m_vault->busy())
         return;
     const CoreImport import = std::move(m_pending);
     int added = 0;
@@ -247,17 +247,25 @@ void Importer::addPendingImport()
     m_updated = updated;
     // A merge that changed something started a save; the export may only
     // be deleted once its entries are on disk.
-    if (m_vault->saving())
+    if (saveOpen())
         m_awaitingSave = true;
+    else if (m_vault->dirty() && (added > 0 || updated > 0))
+        fail(NotSaved);
     else
         finish();
 }
 
-void Importer::onSavingChanged()
+// A save that waits for the hardware key is not over.
+bool Importer::saveOpen() const
 {
-    if (m_vault->saving())
-        return;
+    return m_vault->saving() || m_vault->keyPrompt() != Vault::NoKeyPrompt;
+}
+
+void Importer::onVaultBusyChanged()
+{
     if (m_awaitingSave) {
+        if (saveOpen())
+            return;
         m_awaitingSave = false;
         if (m_vault->dirty())
             fail(NotSaved);

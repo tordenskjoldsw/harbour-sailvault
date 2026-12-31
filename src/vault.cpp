@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
+#include <QGuiApplication>
 #include <QSettings>
 #include <QThreadPool>
 #include <QVector>
@@ -60,6 +61,22 @@ Vault::Error errorFor(int status)
         return Vault::FileUnwritable;
     case StatusFileExists:
         return Vault::FileExists;
+    case StatusNfcUnavailable:
+        return Vault::NfcUnavailable;
+    case StatusNfcOff:
+        return Vault::NfcOff;
+    case StatusKeyNotFound:
+        return Vault::KeyNotFound;
+    case StatusNotAKey:
+        return Vault::NotAKey;
+    case StatusSlotEmpty:
+        return Vault::SlotEmpty;
+    case StatusKeyRemoved:
+        return Vault::KeyRemoved;
+    case SV_KEY_REQUIRED:
+        return Vault::KeyNeeded;
+    case StatusKdbx3HardwareKey:
+        return Vault::Kdbx3HardwareKey;
     case SV_WRITE_FAILED:
     case SV_RANDOM_UNAVAILABLE:
         return Vault::SaveFailed;
@@ -71,12 +88,12 @@ Vault::Error errorFor(int status)
 bool isKdbx3File(const QString &path)
 {
     QByteArray start;
-    uint16_t major = 0;
-    uint16_t minor = 0;
-    return readFileStart(path, 12, start) == SV_OK
-        && sv_kdbx_version(bytePointer(start), static_cast<size_t>(start.size()), &major, &minor)
-               == SV_OK
-        && major == 3;
+    return readFileStart(path, 12, start) == SV_OK && isKdbx3(start);
+}
+
+bool isKeySlot(int slot)
+{
+    return slot >= 0 && slot <= 2;
 }
 
 bool isKdfLevel(int level)
@@ -91,6 +108,10 @@ uint32_t characterClass(bool selected, int flag)
 
 const long long HourMs = 60 * 60 * 1000;
 const int MinPinLength = 6;
+const int DefaultKeySlot = 2;
+// How long a password or PIN waits for the hardware key.
+const long long SecretLifetimeMs = 3 * 60 * 1000;
+const int SecretWatchdogMs = 5 * 1000;
 
 // One-time password secrets, in KeePassXC's and KeePass's attributes, are
 // shown hidden even when a file stores them unprotected.
@@ -99,6 +120,12 @@ bool isOneTimePasswordSecret(const QString &key)
     return key == QLatin1String("otp") || key == QLatin1String("TOTP Seed")
         || key.startsWith(QLatin1String("TimeOtp-Secret"))
         || key.startsWith(QLatin1String("HmacOtp-Secret"));
+}
+
+// Another try with the key can solve these.
+bool isKeyProblem(int status)
+{
+    return status <= StatusNfcUnavailable && status >= StatusKeyRemoved;
 }
 
 // UTF-8 copies of entry fields for the core, wiped when they go out of
@@ -142,12 +169,13 @@ private:
 
 } // namespace
 
-Vault::Vault(QObject *parent)
+Vault::Vault(QObject *parent, const NfcKey::Access &nfc)
     : QObject(parent)
     , m_unlockCancelled(std::make_shared<std::atomic_bool>(false))
     , m_reportCancelled(std::make_shared<std::atomic_bool>(false))
+    , m_keyContact(nfc)
 {
-    const QSettings settings(Databases::settingsPath(), QSettings::IniFormat);
+    QSettings settings(Databases::settingsPath(), QSettings::IniFormat);
     const QString name = settings.value(QStringLiteral("databaseName")).toString();
     if (Databases::exists(name))
         m_databaseName = name;
@@ -158,15 +186,26 @@ Vault::Vault(QObject *parent)
         m_sourceFromKdbx3 = !m_sourcePath.isEmpty() && isKdbx3File(m_sourcePath);
         m_sourceKeyFilePath = settings.value(QStringLiteral("keyFilePath")).toString();
     }
+    showLostChanges();
 
+    connect(this, &Vault::savingChanged, this, &Vault::busyChanged);
+    connect(this, &Vault::mergingChanged, this, &Vault::busyChanged);
+    connect(this, &Vault::reportingChanged, this, &Vault::busyChanged);
+    connect(this, &Vault::keyPromptChanged, this, &Vault::busyChanged);
+    m_secretWatchdog.setInterval(SecretWatchdogMs);
+    connect(&m_secretWatchdog, &QTimer::timeout, this, &Vault::enforceSecretDeadline);
     connect(&m_autoLock, &AutoLock::expired, this, &Vault::lockAutomatically);
     connect(&m_quickUnlock, &QuickUnlock::readyChanged, this, &Vault::quickUnlockReadyChanged);
     connect(this, &Vault::contentChanged, this, &Vault::quickUnlockChanged);
-    connect(qApp, &QCoreApplication::aboutToQuit, this, &Vault::lock);
+    connect(&m_keyContact, &KeyContact::changed, this, &Vault::keyStateChanged);
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &Vault::onAboutToQuit);
+    connect(qApp, &QGuiApplication::applicationStateChanged, this,
+            &Vault::onApplicationStateChanged);
 }
 
 Vault::~Vault()
 {
+    dropKey();
     cancelPendingUnlock();
     cancelPasswordReport();
     // A running save finishes writing the file first.
@@ -200,12 +239,17 @@ bool Vault::merging() const
 
 bool Vault::busy() const
 {
-    return m_saving || m_merging || m_reporting;
+    return m_saving || m_merging || m_reporting || m_keyPrompt != NoKeyPrompt;
 }
 
 bool Vault::lockHasToWait() const
 {
-    return busy() || m_loadingQuickUnlock;
+    return m_saving || m_merging || m_reporting || m_loadingQuickUnlock;
+}
+
+bool Vault::usesHardwareKey() const
+{
+    return sv_database_uses_hardware_key(m_database.get());
 }
 
 bool Vault::reporting() const
@@ -216,6 +260,11 @@ bool Vault::reporting() const
 bool Vault::dirty() const
 {
     return m_dirty;
+}
+
+bool Vault::savePutOff() const
+{
+    return m_savePutOff;
 }
 
 QString Vault::databaseName() const
@@ -230,7 +279,7 @@ void Vault::setDatabaseName(const QString &name)
         return;
     m_databaseName = name;
     m_quickUnlock.clear();
-    setError(NoError);
+    showLostChanges();
     emit databaseNameChanged();
 }
 
@@ -245,7 +294,7 @@ void Vault::setSourcePath(const QString &path)
         return;
     m_sourcePath = path;
     m_sourceFromKdbx3 = !path.isEmpty() && isKdbx3File(path);
-    setError(NoError);
+    showLostChanges();
     emit sourcePathChanged();
 }
 
@@ -264,7 +313,7 @@ void Vault::setSourceKeyFilePath(const QString &path)
     if (m_state != Locked || m_sourceKeyFilePath == path)
         return;
     m_sourceKeyFilePath = path;
-    setError(NoError);
+    showLostChanges();
     emit sourceKeyFilePathChanged();
 }
 
@@ -298,8 +347,34 @@ bool Vault::removeDatabase(const QString &name)
     }
     const QString keyFile = Databases::keyFilePath(name);
     const bool keyFileRemoved = !QFile::exists(keyFile) || QFile::remove(keyFile);
-    const bool syncForgotten = Databases::forgetSync(name);
-    return removeBackups(path, Databases::backupDirectory()) && keyFileRemoved && syncForgotten;
+    const bool settingsForgotten = Databases::forgetSync(name)
+        && Databases::setHardwareKeySlot(name, 0) && Databases::setUnsavedChanges(name, false);
+    return removeBackups(path, Databases::backupDirectory()) && keyFileRemoved
+        && settingsForgotten;
+}
+
+bool Vault::restoreOpenedVersion(const QString &name)
+{
+    return Databases::hasOpenedVersion(name) && bringBackVersion(name, KeptVersion::Opened);
+}
+
+bool Vault::restoreReplacedVersion(const QString &name)
+{
+    return Databases::hasReplacedVersion(name) && bringBackVersion(name, KeptVersion::Replaced);
+}
+
+bool Vault::bringBackVersion(const QString &name, KeptVersion kept)
+{
+    // The sync forgets first: with its ETag it would upload the other version
+    // over a copy on the server that has more.
+    if (m_state != Locked || !Databases::forgetSyncedVersion(name))
+        return false;
+    if (name == m_databaseName) {
+        // Its ticket was issued for the other file.
+        m_quickUnlock.clear();
+        setError(NoError);
+    }
+    return bringBack(Databases::databasePath(name), Databases::backupDirectory(), kept) == SV_OK;
 }
 
 int Vault::clipboardClearSeconds() const
@@ -320,11 +395,216 @@ void Vault::unlock(const QString &password)
         return;
     const QString keyFile = Databases::hasKeyFile(m_databaseName)
         ? Databases::keyFilePath(m_databaseName) : QString();
+    const QString path = Databases::databasePath(m_databaseName);
     const int attempt = startUnlocking(m_databaseName, UnlockWith::MasterPassword);
     // The task owns the only copy of the password bytes and wipes it.
-    QThreadPool::globalInstance()->start(new UnlockTask(this, m_unlockCancelled, attempt,
-                                                        Databases::databasePath(m_databaseName),
-                                                        keyFile, password.toUtf8()));
+    const WithKey open = [this, attempt, path, keyFile](QByteArray secret, AnsweredFile file) {
+        QThreadPool::globalInstance()->start(
+            new UnlockTask(this, m_unlockCancelled, attempt, path, keyFile, std::move(secret),
+                           std::move(file)));
+    };
+    const int slot = Databases::hardwareKeySlot(m_databaseName);
+    if (slot == 0)
+        open(password.toUtf8(), AnsweredFile());
+    else
+        unlockWithKey(path, slot, false, password.toUtf8(), open);
+}
+
+bool Vault::setHardwareKeySlot(const QString &name, int slot)
+{
+    if (m_state != Locked || !Databases::exists(name) || !isKeySlot(slot))
+        return false;
+    if (name == m_databaseName) {
+        // Its ticket was issued for the earlier setting.
+        m_quickUnlock.clear();
+        setError(NoError);
+    }
+    return Databases::setHardwareKeySlot(name, slot);
+}
+
+void Vault::unlockWithKey(const QString &path, int slot, bool forSave, QByteArray secret,
+                          const WithKey &next)
+{
+    holdSecret(std::move(secret));
+    // Only an added file is saved in the same step.
+    m_keyTarget = KeyContact::Target{path, QByteArray(), slot, forSave};
+    m_withKey = next;
+    waitForKey();
+}
+
+Vault::KeyPrompt Vault::keyPrompt() const
+{
+    return m_keyPrompt;
+}
+
+Vault::KeyState Vault::keyState() const
+{
+    return static_cast<KeyState>(m_keyContact.state());
+}
+
+Vault::Error Vault::keyProblem() const
+{
+    return m_keyContact.interrupted() ? KeyRemoved : m_keyProblem;
+}
+
+void Vault::setKeyProblem(Error problem)
+{
+    if (m_keyProblem == problem)
+        return;
+    m_keyProblem = problem;
+    emit keyStateChanged();
+}
+
+int Vault::openKeySlot() const
+{
+    const int slot = Databases::hardwareKeySlot(m_databaseName);
+    return slot == 0 ? DefaultKeySlot : slot;
+}
+
+void Vault::holdSecret(QByteArray secret)
+{
+    m_keySecret = std::move(secret);
+    m_secretDeadlineMs = bootTimeMs() + SecretLifetimeMs;
+    m_secretWatchdog.start();
+}
+
+void Vault::enforceSecretDeadline()
+{
+    if (!m_secretWatchdog.isActive() || bootTimeMs() < m_secretDeadlineMs)
+        return;
+    const Error problem = keyProblem();
+    const bool unlocking = m_state == Unlocking;
+    cancelKey();
+    if (unlocking)
+        setError(problem == NoError ? KeyNotFound : problem);
+}
+
+void Vault::promptForKey(KeyPrompt prompt, const KeyContact::Target &target, QByteArray secret,
+                         const WithKey &next)
+{
+    m_keyPrompt = prompt;
+    m_keyTarget = target;
+    if (!secret.isEmpty())
+        holdSecret(std::move(secret));
+    m_withKey = next;
+    emit keyPromptChanged();
+}
+
+void Vault::promptToSave(KeyPrompt prompt)
+{
+    promptForKey(prompt, KeyContact::Target{QString(), QByteArray(), openKeySlot(), true},
+                 QByteArray(), [this](QByteArray, AnsweredFile file) {
+                     m_savePrompted = true;
+                     startSave(std::move(file.request));
+                 });
+}
+
+void Vault::waitForKey()
+{
+    enforceSecretDeadline();
+    if (!m_withKey || m_keyContact.state() != KeyContact::Idle)
+        return;
+    setKeyProblem(NoError);
+    m_keyContact.start(m_keyTarget,
+                       [this](int status, CoreKeyRequest request, const QByteArray &data) {
+                           onKeyAnswered(status, std::move(request), data);
+                       });
+}
+
+void Vault::pauseWaitingForKey()
+{
+    if (m_keyPrompt == NoKeyPrompt)
+        return;
+    m_keyContact.cancel();
+    setKeyProblem(NoError);
+}
+
+void Vault::onKeyAnswered(int status, CoreKeyRequest request, const QByteArray &data)
+{
+    enforceSecretDeadline();
+    if (!m_withKey)
+        return;
+    if (status != SV_OK && m_state == Unlocking && !isKeyProblem(status)) {
+        dropKey();
+        setError(errorFor(status));
+        setState(Locked);
+        return;
+    }
+    if (status != SV_OK) {
+        setKeyProblem(errorFor(status));
+        return;
+    }
+    const WithKey next = m_withKey;
+    const bool locksAfterwards = m_keyPrompt == KeyToLock;
+    QByteArray secret = std::move(m_keySecret);
+    const bool prompted = dropKey();
+    if (locksAfterwards)
+        setPendingLock(PendingLock::Requested);
+    // The next step starts before listeners hear that the prompt is over, or
+    // they would find an idle vault with a change that is not saved.
+    next(std::move(secret), AnsweredFile{std::move(request), data});
+    if (!prompted)
+        return;
+    emit keyPromptChanged();
+    if (!busy())
+        resumePending();
+}
+
+void Vault::cancelKey()
+{
+    if (m_state == Unlocking && m_withKey) {
+        dropKey();
+        ++m_attempt;
+        setState(Locked);
+        return;
+    }
+    const KeyPrompt prompt = m_keyPrompt;
+    if (!dropKey())
+        return;
+    switch (prompt) {
+    case KeyToSave:
+    case KeyToLock:
+        m_savePutOff = true;
+        setError(KeyNeeded);
+        emit saveFailed();
+        break;
+    case KeyToMergeFile:
+        emit mergeFailed(KeyNeeded);
+        break;
+    case KeyToSync:
+        emit syncMergeFailed(KeyNeeded);
+        break;
+    case NoKeyPrompt:
+        break;
+    }
+    emit keyPromptChanged();
+    resumePending();
+}
+
+// A hidden app must not hold NFC. The prompts leave that to their page.
+void Vault::onApplicationStateChanged(Qt::ApplicationState state)
+{
+    if (state != Qt::ApplicationActive && m_state == Unlocking)
+        cancelKey();
+}
+
+void Vault::onAboutToQuit()
+{
+    // A running save still finishes.
+    lock();
+}
+
+bool Vault::dropKey()
+{
+    const bool prompted = m_keyPrompt != NoKeyPrompt;
+    m_keyPrompt = NoKeyPrompt;
+    m_keyTarget = KeyContact::Target();
+    m_withKey = nullptr;
+    secureWipe(m_keySecret);
+    m_secretWatchdog.stop();
+    m_keyContact.cancel();
+    setKeyProblem(NoError);
+    return prompted;
 }
 
 bool Vault::quickUnlockReady() const
@@ -347,6 +627,15 @@ bool Vault::locking() const
     return m_pendingLock != PendingLock::None;
 }
 
+bool Vault::canSetPin()
+{
+    const SvDatabase *handle = database();
+    const QByteArray none;
+    return handle
+        && !(sv_database_uses_hardware_key(handle)
+             && sv_database_has_credentials(handle, bytePointer(none), 0, bytePointer(none), 0));
+}
+
 bool Vault::isAcceptablePin(const QString &pin) const
 {
     QByteArray bytes = pin.toUtf8();
@@ -361,6 +650,24 @@ void Vault::unlockWithPin(const QString &pin)
     // An incomplete PIN is a slip and does not cost the attempt.
     if (m_state != Locked || pin.length() < MinPinLength)
         return;
+    if (m_quickUnlock.ready() && m_quickUnlock.usesHardwareKey()) {
+        const QString path = Databases::databasePath(m_databaseName);
+        const int attempt = startUnlocking(m_databaseName, UnlockWith::Pin);
+        unlockWithKey(path, openKeySlot(), false, pin.toUtf8(),
+                      [this, attempt, path](QByteArray secret, AnsweredFile file) {
+                          CoreTicket ticket = m_quickUnlock.take();
+                          if (!ticket) {
+                              // It expired while the phone waited for the key.
+                              secureWipe(secret);
+                              setState(Locked);
+                              return;
+                          }
+                          QThreadPool::globalInstance()->start(new PinUnlockTask(
+                              this, m_unlockCancelled, attempt, path, std::move(ticket),
+                              std::move(secret), std::move(file)));
+                      });
+        return;
+    }
     CoreTicket ticket = m_quickUnlock.take();
     if (!ticket)
         return;
@@ -394,6 +701,7 @@ bool Vault::setPin(const QString &pin, int hours, const QString &masterPassword)
     if (busy() || m_loadingQuickUnlock || !isMasterPassword(masterPassword))
         return false;
     m_passwordEnteredMs = bootTimeMs();
+    Databases::setUnsavedChanges(m_databaseName, true);
     // Deriving the PIN and writing it are one save: edits and locks wait.
     setSaving(true);
     QThreadPool::globalInstance()->start(new PinTask(this, m_attempt, m_database.get(),
@@ -409,11 +717,19 @@ void Vault::onPinDerived(int attempt, int status, qulonglong handle)
             status = sv_database_enable_quick_unlock(m_database.get(), quickUnlock.release());
         if (status == SV_OK) {
             setDirty(true);
-            startSaveTask();
+            if (!usesHardwareKey()) {
+                startSave();
+                emit contentChanged();
+                return;
+            }
+            if (!m_savePutOff && m_pendingLock == PendingLock::None)
+                promptToSave(KeyToSave);
             emit contentChanged();
-            return;
+        } else {
+            if (!m_dirty)
+                Databases::setUnsavedChanges(m_databaseName, false);
+            emit setPinFailed();
         }
-        emit setPinFailed();
     }
     setSaving(false);
     resumePending();
@@ -472,7 +788,11 @@ void Vault::finishLoadingQuickUnlock()
             // Sealed with an earlier password or key derivation, which may
             // be easier to guess against than the file's.
             sv_database_disable_quick_unlock(m_database.get(), &removed);
-        if (removed)
+        // Not a change the user made: it waits for the next save instead of
+        // asking for the hardware key, and is redone when it gets lost.
+        if (removed && usesHardwareKey())
+            emit contentChanged();
+        else if (removed)
             commitChange();
     }
     emit quickUnlockChanged();
@@ -490,18 +810,27 @@ void Vault::holdTicket()
         m_quickUnlock.hold(CoreTicket(ticket), m_pinDeadlineMs);
 }
 
-void Vault::addDatabase(const QString &name, const QString &password, int kdfLevel)
+void Vault::addDatabase(const QString &name, const QString &password, int kdfLevel,
+                        int hardwareKeySlot)
 {
     if (m_state != Locked || m_sourcePath.isEmpty() || !Databases::isValidName(name)
-        || !isKdfLevel(kdfLevel))
+        || !isKdfLevel(kdfLevel) || !isKeySlot(hardwareKeySlot))
         return;
     QStringList sources(m_sourcePath);
     if (!m_sourceKeyFilePath.isEmpty())
         sources.append(m_sourceKeyFilePath);
     const int attempt = startUnlocking(name, UnlockWith::MasterPassword, sources);
-    QThreadPool::globalInstance()->start(new AddTask(this, m_unlockCancelled, attempt, m_sourcePath,
-                                                     m_sourceKeyFilePath, name, password.toUtf8(),
-                                                     static_cast<uint32_t>(kdfLevel)));
+    const WithKey add = [this, attempt, name, kdfLevel, hardwareKeySlot](QByteArray secret,
+                                                                         AnsweredFile file) {
+        QThreadPool::globalInstance()->start(
+            new AddTask(this, m_unlockCancelled, attempt, m_sourcePath, m_sourceKeyFilePath, name,
+                        std::move(secret), static_cast<uint32_t>(kdfLevel), hardwareKeySlot,
+                        std::move(file)));
+    };
+    if (hardwareKeySlot == 0)
+        add(password.toUtf8(), AnsweredFile());
+    else
+        unlockWithKey(m_sourcePath, hardwareKeySlot, true, password.toUtf8(), add);
 }
 
 void Vault::createDatabase(const QString &name, const QString &password, int kdfLevel)
@@ -520,16 +849,18 @@ int Vault::startUnlocking(const QString &name, UnlockWith secret, const QStringL
     m_unlockingName = name;
     m_unlockingSources = sources;
     m_unlockingWithPin = secret == UnlockWith::Pin;
-    // Not when the unlock is done: the phone may sleep during it.
-    if (!m_unlockingWithPin)
+    if (!m_unlockingWithPin) {
+        // Not when the unlock is done: the phone may sleep during it.
         m_passwordEnteredMs = bootTimeMs();
-    m_quickUnlock.clear();
+        m_quickUnlock.clear();
+    }
     setError(NoError);
     setState(Unlocking);
     return ++m_attempt;
 }
 
-void Vault::onUnlockFinished(int attempt, int status, qulonglong handle, const QByteArray &digest)
+void Vault::onUnlockFinished(int attempt, int status, qulonglong handle, const QByteArray &digest,
+                             bool opened)
 {
     CoreDatabase database(reinterpret_cast<SvDatabase *>(handle));
     if (m_state != Unlocking || attempt != m_attempt)
@@ -547,10 +878,13 @@ void Vault::onUnlockFinished(int attempt, int status, qulonglong handle, const Q
     }
     m_database = std::move(database);
     m_fileDigest = digest;
+    m_openedDigest = opened ? digest : QByteArray();
     if (m_databaseName != m_unlockingName) {
         m_databaseName = m_unlockingName;
         emit databaseNameChanged();
     }
+    // The unlock page has said by now what was lost.
+    Databases::setUnsavedChanges(m_databaseName, false);
     // An added database is stored now; a pending add is abandoned once
     // another database opens.
     clearSource();
@@ -565,13 +899,19 @@ void Vault::lock()
 {
     m_autoLock.stop();
     m_clipboard.clear();
+    const bool prompted = dropKey();
+    // What waited for the prompt may start a save that the lock waits for.
+    if (prompted)
+        finishLoadingQuickUnlock();
     if (lockHasToWait()) {
         // The task still reads the handle, or loads what the PIN needs
         // after this lock; its result handler locks. A report gives way to
         // the lock at its next entry.
         cancelPasswordReport();
-        if (m_pendingLock == PendingLock::None)
-            setPendingLock(PendingLock::Manual);
+        if (m_pendingLock != PendingLock::Automatic)
+            setPendingLock(PendingLock::Discarding);
+        if (prompted)
+            emit keyPromptChanged();
         return;
     }
     ++m_attempt;
@@ -584,13 +924,56 @@ void Vault::lock()
     holdTicket();
     m_database.reset();
     m_fileDigest.clear();
+    m_openedDigest.clear();
     setAddedOriginals(QStringList());
     m_mergedPath.clear();
     // An earlier save error no longer applies; changes it kept from being
-    // written are gone now, which the unlock page reports.
-    setError(m_dirty ? ChangesDiscarded : NoError);
+    // written are gone now, which the unlock page reports, unless the user
+    // chose that.
+    const bool lost = (m_dirty || !m_waitingChanges.isEmpty()) && !m_discardConfirmed;
+    if (lost || m_discardConfirmed)
+        Databases::setUnsavedChanges(m_databaseName, lost);
+    setError(lost ? ChangesDiscarded : NoError);
+    m_discardConfirmed = false;
+    m_waitingChanges.clear();
+    m_savePutOff = false;
     setDirty(false);
     setState(Locked);
+    if (prompted)
+        emit keyPromptChanged();
+}
+
+void Vault::discardAndLock()
+{
+    if (m_keyPrompt != KeyToLock)
+        return;
+    m_discardConfirmed = true;
+    lock();
+}
+
+void Vault::requestLock()
+{
+    if (m_state != Unlocked) {
+        lock();
+        return;
+    }
+    if (m_pendingLock != PendingLock::None || m_keyPrompt == KeyToLock)
+        return;
+    m_clipboard.clear();
+    if (m_keyPrompt == KeyToSave) {
+        // The same contact serves both.
+        m_keyPrompt = KeyToLock;
+        emit keyPromptChanged();
+    } else if (m_keyPrompt != NoKeyPrompt || lockHasToWait()) {
+        // Comes back here once nothing runs any more.
+        setPendingLock(PendingLock::Requested);
+        cancelPasswordReport();
+        cancelKey();
+    } else if (m_dirty && usesHardwareKey()) {
+        promptToSave(KeyToLock);
+    } else {
+        lock();
+    }
 }
 
 void Vault::cancelPendingUnlock()
@@ -609,13 +992,11 @@ void Vault::lockAutomatically()
 {
     if (m_state != Unlocked)
         return;
-    if (lockHasToWait()) {
-        cancelPasswordReport();
-        setPendingLock(PendingLock::Automatic);
-        return;
-    }
     lock();
-    emit lockedAutomatically();
+    if (m_state == Locked)
+        emit lockedAutomatically();
+    else
+        setPendingLock(PendingLock::Automatic);
 }
 
 void Vault::enforceDeadlines()
@@ -721,12 +1102,12 @@ QVariantList Vault::history(const QString &entryId)
 bool Vault::addEntry(const QString &groupId, const QVariantMap &fields)
 {
     const QByteArray group = itemUuid(groupId);
-    const CoreFields coreFields(fields);
-    return change([&](SvDatabase *database, int64_t now, bool &changed) {
+    const auto coreFields = std::make_shared<const CoreFields>(fields);
+    return changeWhenFree([=](SvDatabase *database, int64_t now, bool &changed) {
         changed = true;
         QByteArray uuid(SV_UUID_LENGTH, Qt::Uninitialized);
         return sv_database_add_entry(database, uuidOrRoot(group),
-                                     coreFields.data(), coreFields.count(), now,
+                                     coreFields->data(), coreFields->count(), now,
                                      reinterpret_cast<uint8_t *>(uuid.data()));
     });
 }
@@ -734,10 +1115,10 @@ bool Vault::addEntry(const QString &groupId, const QVariantMap &fields)
 bool Vault::updateEntry(const QString &entryId, const QVariantMap &fields)
 {
     const QByteArray uuid = itemUuid(entryId);
-    const CoreFields coreFields(fields);
-    return !uuid.isEmpty() && change([&](SvDatabase *database, int64_t now, bool &changed) {
-        return sv_database_update_entry(database, bytePointer(uuid), coreFields.data(),
-                                        coreFields.count(), now, &changed);
+    const auto coreFields = std::make_shared<const CoreFields>(fields);
+    return !uuid.isEmpty() && changeWhenFree([=](SvDatabase *database, int64_t now, bool &changed) {
+        return sv_database_update_entry(database, bytePointer(uuid), coreFields->data(),
+                                        coreFields->count(), now, &changed);
     });
 }
 
@@ -759,7 +1140,7 @@ bool Vault::addGroup(const QString &parentId, const QString &name)
 {
     const QByteArray parent = itemUuid(parentId);
     const QByteArray nameBytes = name.toUtf8();
-    return change([&](SvDatabase *database, int64_t now, bool &changed) {
+    return changeWhenFree([=](SvDatabase *database, int64_t now, bool &changed) {
         changed = true;
         QByteArray uuid(SV_UUID_LENGTH, Qt::Uninitialized);
         return sv_database_add_group(database, uuidOrRoot(parent),
@@ -801,7 +1182,7 @@ bool Vault::renameGroup(const QString &groupId, const QString &name)
 {
     const QByteArray uuid = itemUuid(groupId);
     const QByteArray nameBytes = name.toUtf8();
-    return !uuid.isEmpty() && change([&](SvDatabase *database, int64_t now, bool &changed) {
+    return !uuid.isEmpty() && changeWhenFree([=](SvDatabase *database, int64_t now, bool &changed) {
         return sv_database_rename_group(database, bytePointer(uuid), bytePointer(nameBytes),
                                         static_cast<size_t>(nameBytes.size()), now, &changed);
     });
@@ -841,7 +1222,7 @@ bool Vault::restore(const QString &itemId)
 
 bool Vault::emptyRecycleBin()
 {
-    return change([](SvDatabase *database, int64_t now, bool &changed) {
+    return changeWhenFree([](SvDatabase *database, int64_t now, bool &changed) {
         return sv_database_empty_recycle_bin(database, now, &changed);
     });
 }
@@ -867,7 +1248,7 @@ bool Vault::deletesPermanently(const QString &itemId)
 bool Vault::deleteItem(const QString &itemId)
 {
     const QByteArray uuid = itemUuid(itemId);
-    return !uuid.isEmpty() && change([&](SvDatabase *database, int64_t now, bool &changed) {
+    return !uuid.isEmpty() && changeWhenFree([=](SvDatabase *database, int64_t now, bool &changed) {
         changed = true;
         bool permanent = false;
         return sv_database_delete_item(database, bytePointer(uuid), now, &permanent);
@@ -887,56 +1268,105 @@ bool Vault::change(const Edit &edit)
     return true;
 }
 
-void Vault::commitChange()
+bool Vault::changeWhenFree(const Edit &edit)
+{
+    // Never overtakes an earlier change that still waits.
+    if (m_state != Unlocked || (!busy() && m_waitingChanges.isEmpty()))
+        return change(edit);
+    Databases::setUnsavedChanges(m_databaseName, true);
+    m_waitingChanges.append(edit);
+    return true;
+}
+
+void Vault::makeWaitingChanges()
+{
+    if (m_waitingChanges.isEmpty() || busy())
+        return;
+    // A deadline that passed meanwhile wins, and the lock says what is lost.
+    enforceDeadlines();
+    while (!m_waitingChanges.isEmpty() && !busy() && m_pendingLock == PendingLock::None) {
+        if (!change(m_waitingChanges.takeFirst()))
+            emit changeFailed();
+    }
+    // Those that failed or changed nothing leave nothing to save.
+    if (m_state == Unlocked && m_waitingChanges.isEmpty() && !m_dirty)
+        Databases::setUnsavedChanges(m_databaseName, false);
+}
+
+void Vault::commitChange(CoreKeyRequest request)
 {
     setDirty(true);
     // The save starts first: a listener may start a password report, and the
     // vault would then be too busy to save.
-    save();
+    if (request)
+        startSave(std::move(request));
+    else if (!m_savePutOff)
+        save();
     emit contentChanged();
 }
 
 void Vault::save()
 {
-    if (m_state != Unlocked || busy() || !m_dirty || !m_database)
+    if (m_state != Unlocked || busy() || !m_dirty)
         return;
-    setSaving(true);
-    startSaveTask();
+    if (usesHardwareKey())
+        promptToSave(KeyToSave);
+    else
+        startSave();
 }
 
-void Vault::startSaveTask()
+void Vault::startSave(CoreKeyRequest request)
 {
+    setSaving(true);
     QThreadPool::globalInstance()->start(
         new SaveTask(this, m_attempt, m_database.get(), Databases::databasePath(m_databaseName),
-                     m_fileDigest));
+                     m_fileDigest, m_openedDigest, std::move(request)));
 }
 
 void Vault::onSaveFinished(int attempt, int status, const QByteArray &digest,
                            bool replacedChangedFile)
 {
+    // Also when the app closes and the vault no longer waits for this.
+    if (status != SV_OK || m_waitingChanges.isEmpty())
+        Databases::setUnsavedChanges(m_databaseName, status != SV_OK);
+    if (status == SV_OK) {
+        m_fileDigest = digest;
+        setDirty(false);
+    }
     if (attempt == m_attempt && m_state == Unlocked) {
         if (status == SV_OK) {
-            m_fileDigest = digest;
-            setDirty(false);
+            m_savePutOff = false;
             emit saved();
             if (replacedChangedFile)
                 emit savedOverChangedFile();
+        } else if (status == SV_INVALID_CREDENTIALS
+                   && (m_pendingLock == PendingLock::None
+                       || m_pendingLock == PendingLock::Requested)) {
+            // Another key answered. After a merge that is no mistake: the
+            // file may have its own.
+            promptToSave(KeyToSave);
+            if (m_savePrompted)
+                setKeyProblem(OtherKey);
         } else {
+            m_savePutOff = usesHardwareKey();
             setError(errorFor(status));
             emit saveFailed();
         }
     }
+    m_savePrompted = false;
     // After the result is applied: the end of a save lets a pending import
     // merge, which starts the next save against the new digest.
     setSaving(false);
     resumePending();
 }
 
-void Vault::mergeFile(const QString &path)
+bool Vault::mergeFile(const QString &path)
 {
     if (busy() || path.isEmpty() || !database())
-        return;
-    startMerge(path, new MergeTask(this, m_attempt, m_database.get(), path));
+        return false;
+    prepareFileMerge(path);
+    startMerge(new MergeTask(this, m_attempt, m_database.get(), path));
+    return true;
 }
 
 bool Vault::mergeData(const QByteArray &data)
@@ -944,9 +1374,8 @@ bool Vault::mergeData(const QByteArray &data)
     if (busy() || !database())
         return false;
     m_mergeForSync = true;
-    setMerging(true);
-    QThreadPool::globalInstance()->start(
-        new MergeTask(this, m_attempt, m_database.get(), data));
+    m_mergeData = data;
+    startMerge(new MergeTask(this, m_attempt, m_database.get(), AnsweredFile{nullptr, data}));
     return true;
 }
 
@@ -983,32 +1412,64 @@ bool Vault::storeSyncSettings(const QString &server, const QString &loginName,
     });
 }
 
-void Vault::mergeFileWith(const QString &path, const QString &password,
-                          const QString &keyFilePath, bool useStoredKeyFile)
+bool Vault::mergeFileWith(const QString &path, const QString &password,
+                          const QString &keyFilePath, bool useStoredKeyFile,
+                          int hardwareKeySlot)
 {
     const QString keyFile = useStoredKeyFile && Databases::hasKeyFile(m_databaseName)
         ? Databases::keyFilePath(m_databaseName) : keyFilePath;
-    if (busy() || path.isEmpty() || !database() || (password.isEmpty() && keyFile.isEmpty()))
-        return;
-    startMerge(path, new MergeTask(this, m_attempt, path, password.toUtf8(), keyFile));
+    if (busy() || path.isEmpty() || !database() || !isKeySlot(hardwareKeySlot)
+        || (password.isEmpty() && keyFile.isEmpty() && hardwareKeySlot == 0))
+        return false;
+    prepareFileMerge(path);
+    const WithKey merge = [this, path, keyFile](QByteArray secret, AnsweredFile file) {
+        startMerge(new MergeTask(this, m_attempt, path, std::move(secret), keyFile,
+                                 std::move(file)));
+    };
+    if (hardwareKeySlot == 0)
+        merge(password.toUtf8(), AnsweredFile());
+    else
+        promptForKey(KeyToMergeFile,
+                     KeyContact::Target{path, QByteArray(), hardwareKeySlot, usesHardwareKey()},
+                     password.toUtf8(), merge);
+    return true;
 }
 
-void Vault::startMerge(const QString &path, MergeTask *task)
+void Vault::prepareFileMerge(const QString &path)
 {
     m_mergeForSync = false;
     m_mergePath = path;
     m_mergedPath.clear();
+}
+
+void Vault::startMerge(MergeTask *task)
+{
     setMerging(true);
     QThreadPool::globalInstance()->start(task);
 }
 
-void Vault::onMergeOpened(int attempt, int status, qulonglong handle)
+void Vault::onMergeOpened(int attempt, int status, qulonglong handle, qulonglong keyRequest)
 {
     CoreDatabase source(reinterpret_cast<SvDatabase *>(handle));
+    CoreKeyRequest request(reinterpret_cast<SvKeyRequest *>(keyRequest));
     const bool forSync = m_mergeForSync;
     // A lock requested meanwhile wins over the merge.
     const bool wanted = attempt == m_attempt && m_state == Unlocked
         && m_pendingLock == PendingLock::None;
+    const QByteArray download = std::move(m_mergeData);
+    m_mergeData.clear();
+    if (wanted && status == SV_KEY_REQUIRED) {
+        const KeyContact::Target target{forSync ? QString() : m_mergePath, download,
+                                        openKeySlot(), true};
+        promptForKey(forSync ? KeyToSync : KeyToMergeFile, target, QByteArray(),
+                     [this](QByteArray, AnsweredFile file) {
+                         startMerge(new MergeTask(this, m_attempt, m_database.get(),
+                                                  std::move(file)));
+                     });
+        setMerging(false);
+        resumePending();
+        return;
+    }
     SvMergeChanges changes{0, 0, 0, 0, false};
     if (wanted && status == SV_OK) {
         m_clipboard.keepCopiedValue();
@@ -1023,8 +1484,11 @@ void Vault::onMergeOpened(int attempt, int status, qulonglong handle)
     // starting.
     m_merging = false;
     if (wanted) {
-        if (changed)
-            commitChange();
+        // The contact that opened the copy also saves what was put off.
+        if (!usesHardwareKey())
+            request.reset();
+        if (changed || (request && m_dirty && status == SV_OK))
+            commitChange(std::move(request));
         if (forSync)
             reportSyncMerge(status, changed);
         else
@@ -1128,8 +1592,10 @@ void Vault::setPendingLock(PendingLock pending)
 void Vault::resumePending()
 {
     finishLoadingQuickUnlock();
-    // A save that a merge or the loading started handles the lock when it
-    // finishes.
+    if (m_pendingLock == PendingLock::None)
+        makeWaitingChanges();
+    // A save that a change, a merge or the loading started handles the lock
+    // when it finishes.
     if (lockHasToWait())
         return;
     const PendingLock pending = m_pendingLock;
@@ -1138,8 +1604,12 @@ void Vault::resumePending()
     case PendingLock::Automatic:
         lockAutomatically();
         break;
-    case PendingLock::Manual:
+    case PendingLock::Discarding:
         lock();
+        break;
+    case PendingLock::Requested:
+        makeWaitingChanges();
+        requestLock();
         break;
     case PendingLock::None:
         // A deadline that passed during the save has no timer left.
@@ -1167,6 +1637,12 @@ void Vault::setState(State state)
         return;
     m_state = state;
     emit stateChanged();
+}
+
+void Vault::showLostChanges()
+{
+    setError(m_sourcePath.isEmpty() && Databases::hasUnsavedChanges(m_databaseName)
+                 ? ChangesDiscarded : NoError);
 }
 
 void Vault::setError(Error error)
@@ -1206,6 +1682,10 @@ void Vault::setDirty(bool dirty)
     if (m_dirty == dirty)
         return;
     m_dirty = dirty;
+    // Noted before the save starts, so that the next start can also report a
+    // change whose save was cut off. Only a finished save or a lock clears it.
+    if (dirty)
+        Databases::setUnsavedChanges(m_databaseName, true);
     emit dirtyChanged();
 }
 

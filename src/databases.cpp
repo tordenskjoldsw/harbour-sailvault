@@ -31,6 +31,16 @@ QString keyFileDirectory()
     return dataDirectory(QStringLiteral("keyfiles"));
 }
 
+QString hardwareKeySetting(const QString &name)
+{
+    return QStringLiteral("hardware-key/") + name;
+}
+
+QString unsavedChangesSetting(const QString &name)
+{
+    return QStringLiteral("unsaved-changes/") + name;
+}
+
 QString copyKeyFilePath(const QString &copyPath)
 {
     return copyPath.left(copyPath.size() - DatabaseSuffix.size()) + KeyFileSuffix;
@@ -103,6 +113,55 @@ bool Databases::forgetSync(const QString &name)
     return settings.status() == QSettings::NoError;
 }
 
+bool Databases::forgetSyncedVersion(const QString &name)
+{
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    settings.beginGroup(syncSettingsGroup(name));
+    settings.remove(QStringLiteral("etag"));
+    settings.remove(QStringLiteral("digest"));
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
+bool Databases::setHardwareKeySlot(const QString &name, int slot)
+{
+    if (hardwareKeySlot(name) == slot)
+        return true;
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    if (slot == 0)
+        settings.remove(hardwareKeySetting(name));
+    else
+        settings.setValue(hardwareKeySetting(name), slot);
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
+int Databases::hardwareKeySlot(const QString &name)
+{
+    const QSettings settings(settingsPath(), QSettings::IniFormat);
+    const int slot = settings.value(hardwareKeySetting(name)).toInt();
+    return slot == 1 || slot == 2 ? slot : 0;
+}
+
+bool Databases::setUnsavedChanges(const QString &name, bool unsaved)
+{
+    if (hasUnsavedChanges(name) == unsaved)
+        return true;
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    if (unsaved)
+        settings.setValue(unsavedChangesSetting(name), true);
+    else
+        settings.remove(unsavedChangesSetting(name));
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+
+bool Databases::hasUnsavedChanges(const QString &name)
+{
+    const QSettings settings(settingsPath(), QSettings::IniFormat);
+    return !name.isEmpty() && settings.value(unsavedChangesSetting(name)).toBool();
+}
+
 int Databases::claim(const QString &name)
 {
     if (!isValidName(name))
@@ -116,7 +175,9 @@ int Databases::claim(const QString &name)
         return StatusFileUnwritable;
     // With the ETag of the earlier database, the sync would take an older
     // copy for the newer one and overwrite the server without merging.
-    if (!forgetSync(name))
+    if (!forgetSync(name) || !setHardwareKeySlot(name, 0)
+        || !setUnsavedChanges(name, false)
+        || !removeKeptVersions(databasePath(name), backupDirectory()))
         return StatusFileUnwritable;
     return SV_OK;
 }
@@ -136,6 +197,18 @@ bool Databases::exists(const QString &name)
 bool Databases::hasKeyFile(const QString &name)
 {
     return isValidName(name) && QFileInfo::exists(keyFilePath(name));
+}
+
+bool Databases::hasOpenedVersion(const QString &name)
+{
+    return exists(name)
+        && differsFromKept(databasePath(name), backupDirectory(), KeptVersion::Opened);
+}
+
+bool Databases::hasReplacedVersion(const QString &name)
+{
+    return exists(name)
+        && differsFromKept(databasePath(name), backupDirectory(), KeptVersion::Replaced);
 }
 
 QStringList Databases::names()

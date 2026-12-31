@@ -34,7 +34,7 @@ private slots:
     void cleanup();
     void listsWeakAndSharedPasswords();
     void anExcludedEntryLeavesTheReportUntilItIsTakenInAgain();
-    void refusesEditsWhileItRuns();
+    void editsWaitWhileItRuns();
     void savesAnEditThatStartsTheNextReport();
     void aLockCancelsARunningReport();
 
@@ -175,7 +175,7 @@ void PasswordReportTest::anExcludedEntryLeavesTheReportUntilItIsTakenInAgain()
     QVERIFY(!m_vault->setExcludedFromReports(QStringLiteral("no such entry"), true));
 }
 
-void PasswordReportTest::refusesEditsWhileItRuns()
+void PasswordReportTest::editsWaitWhileItRuns()
 {
     add(QStringLiteral("Slow"), slowPassword());
 
@@ -183,11 +183,40 @@ void PasswordReportTest::refusesEditsWhileItRuns()
     QVERIFY(m_vault->startPasswordReport());
     QVERIFY(!m_vault->startPasswordReport());
     QVariantMap fields;
-    fields.insert(QStringLiteral("Title"), QStringLiteral("Too early"));
-    QVERIFY(!m_vault->addEntry(QString(), fields));
-    QVERIFY(finished.wait(UnlockTimeoutMs));
+    fields.insert(QStringLiteral("Title"), QStringLiteral("Early"));
+    fields.insert(QStringLiteral("Password"), QStringLiteral("pin1"));
     QVERIFY(m_vault->addEntry(QString(), fields));
-    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->saving(), UnlockTimeoutMs);
+    QVERIFY(!m_vault->dirty());
+    QVERIFY(m_vault->emptyRecycleBin());
+    QVERIFY(finished.wait(UnlockTimeoutMs));
+    QCOMPARE(finished.first().at(1).toInt(), 1);
+    QVERIFY(m_vault->saving());
+    QTRY_VERIFY_WITH_TIMEOUT(!m_vault->busy(), UnlockTimeoutMs);
+    QVERIFY(!m_vault->dirty());
+    QCOMPARE(report().at(1).toInt(), 2);
+
+    // An edit that turns out impossible is not dropped silently.
+    QSignalSpy failed(m_vault.data(), &Vault::changeFailed);
+    QVERIFY(m_vault->startPasswordReport());
+    QVERIFY(m_vault->deleteItem(QStringLiteral("00112233445566778899aabbccddeeff")));
+    QCOMPARE(failed.count(), 0);
+    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, UnlockTimeoutMs);
+
+    // One that a lock overtakes is made and saved first if the user asked for
+    // the lock, else reported as lost.
+    QVERIFY(m_vault->startPasswordReport());
+    QVERIFY(m_vault->addEntry(QString(), fields));
+    m_vault->requestLock();
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->state(), Vault::Locked, UnlockTimeoutMs);
+    QCOMPARE(m_vault->error(), Vault::NoError);
+    m_vault->unlock(QStringLiteral("made-up master password"));
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->state(), Vault::Unlocked, UnlockTimeoutMs);
+    QCOMPARE(report().at(1).toInt(), 3);
+    QVERIFY(m_vault->startPasswordReport());
+    QVERIFY(m_vault->addEntry(QString(), fields));
+    m_vault->lock();
+    QTRY_COMPARE_WITH_TIMEOUT(m_vault->state(), Vault::Locked, UnlockTimeoutMs);
+    QCOMPARE(m_vault->error(), Vault::ChangesDiscarded);
 }
 
 void PasswordReportTest::savesAnEditThatStartsTheNextReport()

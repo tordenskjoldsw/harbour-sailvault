@@ -30,6 +30,11 @@ bool QuickUnlock::ready() const
     return m_ticket && bootTimeMs() < m_deadlineMs;
 }
 
+bool QuickUnlock::usesHardwareKey() const
+{
+    return sv_ticket_uses_hardware_key(m_ticket.get());
+}
+
 void QuickUnlock::hold(CoreTicket ticket, long long deadlineMs)
 {
     m_ticket = std::move(ticket);

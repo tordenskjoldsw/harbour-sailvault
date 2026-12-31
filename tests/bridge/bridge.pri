@@ -13,6 +13,7 @@ HEADERS += \
     $$ROOT/src/autolock.h \
     $$ROOT/src/clipboardguard.h \
     $$ROOT/src/databases.h \
+    $$ROOT/src/keycontact.h \
     $$ROOT/src/nfckey.h \
     $$ROOT/src/quickunlock.h \
     $$ROOT/src/vault.h
@@ -23,6 +24,7 @@ SOURCES += \
     $$ROOT/src/databasefile.cpp \
     $$ROOT/src/databases.cpp \
     $$ROOT/src/estimator.c \
+    $$ROOT/src/keycontact.cpp \
     $$ROOT/src/nfckey.cpp \
     $$ROOT/src/quickunlock.cpp \
     $$ROOT/src/vault.cpp \

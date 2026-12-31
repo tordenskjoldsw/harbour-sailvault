@@ -81,11 +81,12 @@ signals:
 private slots:
     void onInspected(int inspection, int status, int kind);
     void onReadFinished(int attempt, int status, qulonglong handle);
-    void onSavingChanged();
+    void onVaultBusyChanged();
     void onVaultStateChanged();
 
 private:
     void addPendingImport();
+    bool saveOpen() const;
     void finish();
     void fail(Status status);
     void setBusy(bool busy);

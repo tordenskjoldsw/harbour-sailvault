@@ -2,8 +2,10 @@
 # Builds and runs the tests of the C++ bridge on the host (tests/bridge),
 # without a device: bridge-tests, the real Vault with the host build of the
 # Rust core and the real strength estimator, quick-unlock-tests, reopening
-# with a PIN, and sync-tests, the real Sync against a Nextcloud in memory.
-# Needs cargo, Qt 5 with qmake and keepassxc-cli.
+# with a PIN, sync-tests, the real Sync against a Nextcloud in memory, and
+# hardware-key-tests, a hardware key and the NFC service in memory on a D-Bus
+# of the test's own. Needs cargo, Qt 5 with qmake, keepassxc-cli and
+# dbus-daemon.
 #
 # Usage: tools/run-bridge-tests.sh                               # all tests
 #        tools/run-bridge-tests.sh sync-tests [QtTest arguments] # one of them
@@ -13,11 +15,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 build=$root/build-bridge-tests
 qmake=${QMAKE:-$(command -v qmake-qt5 || command -v qmake)}
 
-tests="bridge-tests quick-unlock-tests sync-tests"
+tests="bridge-tests quick-unlock-tests sync-tests hardware-key-tests"
 if [ $# -gt 0 ]; then
     case "$1" in
-        bridge-tests | quick-unlock-tests | sync-tests) tests=$1 ;;
-        *) echo "usage: $0 [bridge-tests|quick-unlock-tests|sync-tests [QtTest arguments]]" >&2; exit 2 ;;
+        bridge-tests | quick-unlock-tests | sync-tests | hardware-key-tests) tests=$1 ;;
+        *) echo "usage: $0 [bridge-tests|quick-unlock-tests|sync-tests|hardware-key-tests [QtTest arguments]]" >&2; exit 2 ;;
     esac
     shift
 fi

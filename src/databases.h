@@ -41,9 +41,20 @@ public:
     static QString syncSettingsGroup(const QString &name);
     // Drops that state; false when it could not be written.
     static bool forgetSync(const QString &name);
+    // Drops only what the last sync left the server and this phone with, so
+    // the next one downloads and merges first; the server stays confirmed.
+    static bool forgetSyncedVersion(const QString &name);
+    // Remembers which slot of a hardware key opens the database, 0 for none.
+    // False when it could not be written.
+    static bool setHardwareKeySlot(const QString &name, int slot);
+    // Remembers that changes of the user are not in the file, so that the next
+    // start can say so if they get lost. False when it could not be written.
+    static bool setUnsavedChanges(const QString &name, bool unsaved);
+    static bool hasUnsavedChanges(const QString &name);
     // Prepares storing a new database under name: creates the directories
     // and removes what an earlier database of that name left behind, a key
-    // file or the state of its last sync.
+    // file, the state of its last sync, the slot of its hardware key, a note
+    // about unsaved changes or its kept versions.
     // Returns StatusFileExists when the name is taken.
     static int claim(const QString &name);
 
@@ -52,6 +63,13 @@ public:
     Q_INVOKABLE static bool isValidName(const QString &name);
     Q_INVOKABLE static bool exists(const QString &name);
     Q_INVOKABLE static bool hasKeyFile(const QString &name);
+    // The slot of the hardware key that opens the database, 1 or 2, or 0 when
+    // it needs none.
+    Q_INVOKABLE static int hardwareKeySlot(const QString &name);
+    // Whether Vault::restoreOpenedVersion has something to bring back.
+    Q_INVOKABLE static bool hasOpenedVersion(const QString &name);
+    // The same for Vault::restoreReplacedVersion.
+    Q_INVOKABLE static bool hasReplacedVersion(const QString &name);
     // Sorted ignoring case.
     Q_INVOKABLE static QStringList names();
 

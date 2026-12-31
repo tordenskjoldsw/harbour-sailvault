@@ -835,10 +835,14 @@ void QuickUnlockTest::failedSavesKeepTheBackups()
 
     unlock(Password);
     waitForSave();
+    // That version was unlocked, so it is also kept apart.
+    const QString opened = Name + QStringLiteral("-opened.kdbx");
     const QStringList after = backups.entryList(QDir::Files, QDir::Name);
+    QCOMPARE(after.size(), 4);
     QCOMPARE(after.mid(0, 2), before.mid(1));
-    QCOMPARE(after.size(), 3);
-    QCOMPARE(readFile(backups.filePath(after.last())), content);
+    QCOMPARE(readFile(backups.filePath(after.at(2))), content);
+    QCOMPARE(after.last(), opened);
+    QCOMPARE(readFile(backups.filePath(opened)), content);
 }
 
 QTEST_MAIN(QuickUnlockTest)
