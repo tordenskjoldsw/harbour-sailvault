@@ -174,7 +174,8 @@ enum { SV_DEVICE_SECRET_LENGTH = 32 };
 int32_t sv_device_secret_new(uint8_t *out);
 /* Derives a new PIN for the database without changing it. secret is the
  * device secret. Runs the KDF twice; call off the UI thread while nothing
- * modifies database. */
+ * modifies database. A database with a hardware key alone takes no PIN
+ * (SV_INVALID_ARGUMENT): there is no secret for a PIN to protect. */
 int32_t sv_quick_unlock_derive(const SvDatabase *database, const uint8_t *pin, size_t pin_length,
                                uint32_t hours, const uint8_t *secret, size_t secret_length,
                                SvQuickUnlock **out);
@@ -185,9 +186,11 @@ void sv_quick_unlock_free(SvQuickUnlock *quick_unlock);
 int32_t sv_database_stored_quick_unlock(const SvDatabase *database, SvStoredQuickUnlock **out);
 void sv_stored_quick_unlock_free(SvStoredQuickUnlock *stored);
 /* Runs the KDF; call off the UI thread. SV_NOT_FOUND when the settings do
- * not count here, as with an empty secret; then remove them with sv_database_disable_quick_unlock:
- * sealed with an earlier password or KDF, they may be a faster test for a
- * guessed password than the file. */
+ * not count here, as with an empty secret (length 0); then remove them with
+ * sv_database_disable_quick_unlock: sealed with an earlier password or KDF,
+ * they may be a faster test for a guessed password than the file. A secret
+ * of another wrong length, or null with a length, is SV_INVALID_ARGUMENT
+ * and no reason to remove anything. */
 int32_t sv_stored_quick_unlock_open(const SvStoredQuickUnlock *stored, const uint8_t *secret,
                                     size_t secret_length, SvQuickUnlock **out);
 /* Always consumes quick_unlock; the database itself does not change. */
@@ -280,6 +283,14 @@ bool sv_database_uses_hardware_key(const SvDatabase *database);
  * file opens. */
 int32_t sv_database_save_with_key(const SvDatabase *database, SvKeyRequest *request,
                                   SvBytes *out);
+/* Whether the ticket is of a database with a hardware key. Then
+ * sv_ticket_open gives SV_KEY_REQUIRED, and sv_ticket_open_with_key opens it
+ * with the PIN and the request made for data. Both always consume ticket. */
+bool sv_ticket_uses_hardware_key(const SvTicket *ticket);
+int32_t sv_ticket_open_with_key(SvTicket *ticket, const uint8_t *data, size_t data_length,
+                                const uint8_t *pin, size_t pin_length,
+                                const SvKeyRequest *request, SvDatabase **out);
+
 /* Whether the database was read from a KDBX 3 file. */
 int32_t sv_database_from_kdbx3(const SvDatabase *database, bool *from_kdbx3);
 /* Switches the key derivation to Argon2id at an SV_KDF_* level from the

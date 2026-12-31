@@ -92,6 +92,15 @@ impl KeyParts {
         &mut self.bytes[start..self.length]
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    /// Without the unused rest.
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.bytes[..self.length]
+    }
+
     /// The composite key with the answer of the hardware key, as in
     /// KeePassXC's `CompositeKey::rawKey`.
     pub fn composite_key(&self, response: &[u8; RESPONSE_LENGTH]) -> CompositeKey {

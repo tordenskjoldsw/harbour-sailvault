@@ -6,6 +6,7 @@ use sailvault_core::kdbx::{
     Argon2Variant, Cipher, CompositeKey, Compression, Database, KdbxError, KdfParameters, KeyParts,
     KeyRequest, OuterHeader, SyncSettings,
 };
+use sailvault_core::quick_unlock::{KeyTicket, QuickUnlock, Stored};
 
 #[path = "support/software_key.rs"]
 mod software_key;
@@ -21,6 +22,7 @@ const KEY_FILE: &[u8] = include_bytes!("fixtures/fixture.keyx");
 const PASSWORD: &[u8] = b"sailvault-fixture";
 const OTHER_SECRET: [u8; 20] = [0x0c; 20];
 const DEVICE: [u8; 32] = [7; 32];
+const PIN: &[u8] = b"271828";
 const NOW: i64 = 1_796_000_000;
 
 fn password() -> KeyParts {
@@ -300,6 +302,8 @@ fn answered_by_two(first: usize, end: usize) -> KeyRequest {
 #[test]
 fn a_request_answered_by_two_keys_is_refused_everywhere() {
     let mut mine = open(WITH_KEY, password());
+    let quick_unlock = QuickUnlock::derive(&mine, PIN, 6, &DEVICE).unwrap();
+    let ticket = KeyTicket::issue(&mine, &quick_unlock).unwrap().unwrap();
     // The challenges: device, file, save, save, device. A swap at any point,
     // and a single wrong answer for the device or the save.
     let swaps = (1..5).map(|first| (first, 5));
@@ -318,6 +322,7 @@ fn a_request_answered_by_two_keys_is_refused_everywhere() {
             error(mine.open_like_with_hardware_key(WITH_KEY, &request)),
             refused
         );
+        assert_eq!(error(ticket.open(WITH_KEY, PIN, &request)), refused);
         assert_eq!(error(mine.save_with_hardware_key(&mut request)), refused);
         assert_eq!(error(mine.set_hardware_key(password(), &request)), refused);
     }
@@ -325,11 +330,14 @@ fn a_request_answered_by_two_keys_is_refused_everywhere() {
 
 #[test]
 fn one_request_opens_its_file_and_then_saves_once() {
-    let mine = open(WITH_KEY, password());
+    let mut mine = open(WITH_KEY, password());
+    let quick_unlock = with_pin(&mut mine);
+    let ticket = KeyTicket::issue(&mine, &quick_unlock).unwrap().unwrap();
     type Open<'a> = &'a dyn Fn(&KeyRequest) -> Result<Database, KdbxError>;
-    let ways: [Open<'_>; 2] = [
+    let ways: [Open<'_>; 3] = [
         &|request| Database::open_with_hardware_key(WITH_KEY, password(), request),
         &|request| mine.open_like_with_hardware_key(WITH_KEY, request),
+        &|request| ticket.open(WITH_KEY, PIN, request),
     ];
     for open_it in ways {
         let mut request = answered(Some(WITH_KEY), true);
@@ -440,4 +448,74 @@ fn a_merge_knows_a_copy_with_the_same_credentials() {
     let mut mine = open(WITH_KEY, password());
     mine.merge_from(&foreign).unwrap();
     assert!(mine.sync_settings().is_none());
+}
+
+fn with_pin(database: &mut Database) -> QuickUnlock {
+    let quick_unlock = QuickUnlock::derive(database, PIN, 6, &DEVICE).unwrap();
+    quick_unlock.store(database).unwrap();
+    quick_unlock
+}
+
+#[test]
+fn the_pin_opens_the_database_only_together_with_the_key() {
+    let mut database = open(WITH_KEY, password());
+    with_pin(&mut database);
+    let earlier = save(&database);
+    // The settings still count after another save, with its new seed.
+    let file = save(&database);
+    assert_ne!(seed(&earlier), seed(&file));
+    let reopened = open(&file, password());
+    let stored = Stored::read(&reopened).unwrap();
+    let quick_unlock = stored.open(&DEVICE).unwrap().unwrap();
+    assert!(stored.open(&[8; 32]).unwrap().is_none());
+
+    let ticket = KeyTicket::issue(&reopened, &quick_unlock).unwrap().unwrap();
+    let request = answered(Some(&file), false);
+    let unlocked = ticket.open(&file, PIN, &request).unwrap();
+    assert!(Stored::read(&unlocked)
+        .unwrap()
+        .open(&DEVICE)
+        .unwrap()
+        .is_some());
+    assert!(unlocked.document() == database.document());
+
+    for (pin, request, expected) in [
+        (
+            b"271829",
+            answered(Some(&file), false),
+            KdbxError::InvalidCredentials,
+        ),
+        (
+            b"271828",
+            answered_by(&OTHER_SECRET, Some(&file), false),
+            KdbxError::InvalidCredentials,
+        ),
+        (
+            b"271828",
+            answered(Some(&earlier), false),
+            KdbxError::HardwareKey("request for another file"),
+        ),
+    ] {
+        assert_eq!(error(ticket.open(&file, pin, &request)), expected);
+    }
+}
+
+#[test]
+fn a_database_without_a_hardware_key_gets_no_ticket_for_one() {
+    let key = CompositeKey::new(Some(PASSWORD), None).unwrap();
+    let mut database = Database::open(ARGON2, key).unwrap();
+    let quick_unlock = with_pin(&mut database);
+    assert!(KeyTicket::issue(&database, &quick_unlock)
+        .unwrap()
+        .is_none());
+}
+
+/// Its ticket would hold nothing that a wrong PIN could spoil.
+#[test]
+fn a_database_with_the_key_alone_takes_no_pin() {
+    let database = open(KEY_ONLY, KeyParts::new(None, None).unwrap());
+    assert_eq!(
+        QuickUnlock::derive(&database, PIN, 6, &DEVICE).map(|_| ()),
+        Err(KdbxError::HardwareKey("the only credential"))
+    );
 }

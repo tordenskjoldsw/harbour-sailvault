@@ -1192,7 +1192,7 @@ fn reports_the_weak_passwords_of_the_fixture() {
 
 mod hardware_key {
     use super::super::hardware_key::*;
-    use super::super::quick_unlock::sv_database_has_credentials;
+    use super::super::quick_unlock::*;
     use super::*;
     use crate::software_key::{respond, SECRET};
     use std::ptr::{null, null_mut};
@@ -1205,6 +1205,7 @@ mod hardware_key {
     const KDBX31: &[u8] = include_bytes!("../../tests/fixtures/kdbx31-aeskdf.kdbx");
     const OTHER_SECRET: [u8; 20] = [0x0c; 20];
     const DEVICE: [u8; 32] = [7; 32];
+    const PIN: &[u8] = b"271828";
 
     unsafe fn request(file: &[u8], for_save: bool) -> (i32, *mut SvKeyRequest) {
         let mut request = null_mut();
@@ -1593,6 +1594,121 @@ mod hardware_key {
             sv_key_request_free(request);
             sv_database_free(database);
             assert!(!sv_database_uses_hardware_key(null()));
+        }
+    }
+
+    unsafe fn turn_on_quick_unlock(database: *mut SvDatabase) -> i32 {
+        let mut quick_unlock = null_mut();
+        let status = sv_quick_unlock_derive(
+            database,
+            PIN.as_ptr(),
+            PIN.len(),
+            6,
+            DEVICE.as_ptr(),
+            DEVICE.len(),
+            &mut quick_unlock,
+        );
+        if status == SV_OK {
+            assert_eq!(
+                sv_database_enable_quick_unlock(database, quick_unlock),
+                SV_OK
+            );
+        }
+        status
+    }
+
+    unsafe fn ticket_of(database: *const SvDatabase) -> *mut SvTicket {
+        let mut ticket = null_mut();
+        assert_eq!(sv_ticket_issue(database, &mut ticket), SV_OK);
+        ticket
+    }
+
+    unsafe fn open_ticket(
+        ticket: *mut SvTicket,
+        pin: &[u8],
+        request: *const SvKeyRequest,
+    ) -> (i32, *mut SvDatabase) {
+        let mut database = null_mut();
+        let status = sv_ticket_open_with_key(
+            ticket,
+            FILE.as_ptr(),
+            FILE.len(),
+            pin.as_ptr(),
+            pin.len(),
+            request,
+            &mut database,
+        );
+        (status, database)
+    }
+
+    #[test]
+    fn a_ticket_of_such_a_database_needs_pin_and_key() {
+        unsafe {
+            let database = opened();
+            assert_eq!(turn_on_quick_unlock(database), SV_OK);
+            let request = answered(FILE, false);
+
+            let ticket = ticket_of(database);
+            assert!(sv_ticket_uses_hardware_key(ticket));
+            let mut out = null_mut();
+            assert_eq!(
+                sv_ticket_open(
+                    ticket,
+                    FILE.as_ptr(),
+                    FILE.len(),
+                    PIN.as_ptr(),
+                    PIN.len(),
+                    &mut out
+                ),
+                SV_KEY_REQUIRED
+            );
+            assert!(out.is_null());
+
+            let (status, reopened) = open_ticket(ticket_of(database), PIN, request);
+            assert_eq!(status, SV_OK);
+            assert!(sv_database_uses_hardware_key(reopened));
+            assert!(has_credentials(reopened, PASSWORD, b""));
+            sv_database_free(reopened);
+
+            let other_file = answered(KEY_ONLY, false);
+            let other_key = answered_by(&OTHER_SECRET, FILE, false);
+            for (pin, request, status) in [
+                (&b"271829"[..], request, SV_INVALID_CREDENTIALS),
+                (PIN, other_key, SV_INVALID_CREDENTIALS),
+                (PIN, other_file, SV_INVALID_ARGUMENT),
+                (PIN, null_mut(), SV_INVALID_ARGUMENT),
+            ] {
+                assert_eq!(
+                    open_ticket(ticket_of(database), pin, request),
+                    (status, null_mut())
+                );
+            }
+            sv_key_request_free(other_key);
+            sv_key_request_free(other_file);
+            assert_eq!(open_ticket(null_mut(), PIN, request).0, SV_INVALID_ARGUMENT);
+            assert!(!sv_ticket_uses_hardware_key(null()));
+            sv_ticket_free(ticket_of(database));
+            sv_database_free(database);
+
+            // A ticket of a database without a hardware key takes no request.
+            let (_, plain) = open(PASSWORD);
+            assert_eq!(turn_on_quick_unlock(plain), SV_OK);
+            let ticket = ticket_of(plain);
+            assert!(!sv_ticket_uses_hardware_key(ticket));
+            assert_eq!(open_ticket(ticket, PIN, request).0, SV_INVALID_ARGUMENT);
+            sv_database_free(plain);
+            sv_key_request_free(request);
+        }
+    }
+
+    #[test]
+    fn a_database_with_the_key_alone_takes_no_pin() {
+        unsafe {
+            let request = answered(KEY_ONLY, false);
+            let (_, database) = open_with(KEY_ONLY, None, b"", request);
+            assert_eq!(turn_on_quick_unlock(database), SV_INVALID_ARGUMENT);
+            sv_database_free(database);
+            sv_key_request_free(request);
         }
     }
 }

@@ -1,4 +1,4 @@
-use super::quick_unlock::device_secret;
+use super::quick_unlock::{device_secret, SvTicket};
 use super::{
     bytes, hand_out, status, SvBytes, SvDatabase, SV_INVALID_ARGUMENT, SV_KEY_CHALLENGE_LENGTH,
     SV_KEY_RESPONSE_LENGTH, SV_OK,
@@ -230,4 +230,51 @@ pub unsafe extern "C" fn sv_database_save_with_key(
         }
         Err(error) => status(error),
     }
+}
+
+/// Whether the ticket needs `sv_ticket_open_with_key`.
+///
+/// # Safety
+///
+/// `ticket` must be null or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn sv_ticket_uses_hardware_key(ticket: *const SvTicket) -> bool {
+    matches!(ticket.as_ref(), Some(SvTicket::PinAndKey(_)))
+}
+
+/// Opens the database file with the PIN and the request made for it, and
+/// consumes the ticket, whether they are right or not. Runs the KDF twice:
+/// call it off the UI thread.
+///
+/// # Safety
+///
+/// As for `sv_ticket_open`; `request` must be null or a live handle that no
+/// other thread changes meanwhile.
+#[no_mangle]
+pub unsafe extern "C" fn sv_ticket_open_with_key(
+    ticket: *mut SvTicket,
+    data: *const u8,
+    data_length: usize,
+    pin: *const u8,
+    pin_length: usize,
+    request: *const SvKeyRequest,
+    out: *mut *mut SvDatabase,
+) -> i32 {
+    if ticket.is_null() {
+        return SV_INVALID_ARGUMENT;
+    }
+    let ticket = Box::from_raw(ticket);
+    let Some(out) = out.as_mut() else {
+        return SV_INVALID_ARGUMENT;
+    };
+    *out = std::ptr::null_mut();
+    let (Some(data), Some(pin), Some(request), SvTicket::PinAndKey(ticket)) = (
+        bytes(data, data_length),
+        bytes(pin, pin_length),
+        request.as_ref(),
+        &*ticket,
+    ) else {
+        return SV_INVALID_ARGUMENT;
+    };
+    hand_out(out, || ticket.open(data, pin, &request.0))
 }

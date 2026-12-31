@@ -23,8 +23,8 @@ use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::kdbx::{
-    Argon2Variant, CompositeKey, Database, KdbxError, KdfParameters, Result, KEY_LENGTH,
-    LOCAL_PREFIX,
+    Argon2Variant, CompositeKey, Database, KdbxError, KdfParameters, KeyParts, KeyRequest, Result,
+    KEY_LENGTH, LOCAL_PREFIX,
 };
 use crate::random;
 
@@ -93,6 +93,10 @@ impl QuickUnlock {
             return Err(KdbxError::InvalidCredentials);
         }
         require_known_hours(hours)?;
+        if database.key_parts().is_some_and(KeyParts::is_empty) {
+            // Its ticket would hold nothing, and any PIN would open it.
+            return Err(KdbxError::HardwareKey("the only credential"));
+        }
         let salt = random::array()?;
         Ok(Self {
             hours,
@@ -254,7 +258,8 @@ fn apply_seal(seal: &[u8; SEAL_LENGTH], key: &mut [u8; KEY_LENGTH]) {
     ChaCha20::new(seal[..KEY_LENGTH].into(), (&[0u8; NONCE_LENGTH]).into()).apply_keystream(key);
 }
 
-/// The composite key of a locked database, encrypted with the PIN's key.
+/// The composite key of a locked database without a hardware key, encrypted
+/// with the PIN's key.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct Ticket {
     salt: [u8; SALT_LENGTH],
@@ -282,6 +287,46 @@ impl Ticket {
         let mut key = Zeroizing::new(self.encrypted);
         ChaCha20::new((&*pin_key).into(), (&self.nonce).into()).apply_keystream(key.as_mut());
         Database::open(data, CompositeKey::from_bytes(&key))
+    }
+}
+
+/// As `Ticket`, for a database with a hardware key: holds what password and
+/// key file add to the composite key, so the hardware key is needed again.
+/// Without it, only a password that can be guessed too, by its hash, tells
+/// that a guessed PIN is right.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct KeyTicket {
+    salt: [u8; SALT_LENGTH],
+    nonce: [u8; NONCE_LENGTH],
+    encrypted: KeyParts,
+}
+
+impl KeyTicket {
+    /// `None` for a database without a hardware key.
+    pub fn issue(database: &Database, quick_unlock: &QuickUnlock) -> Result<Option<Self>> {
+        let Some(parts) = database.key_parts() else {
+            return Ok(None);
+        };
+        let nonce = random::array()?;
+        let mut encrypted = parts.clone();
+        ChaCha20::new((&quick_unlock.pin_key).into(), (&nonce).into())
+            .apply_keystream(encrypted.as_mut_slice());
+        Ok(Some(Self {
+            salt: quick_unlock.salt,
+            nonce,
+            encrypted,
+        }))
+    }
+
+    /// Unlocks `data` with the PIN and the answered request made for it.
+    /// Runs the KDF for the PIN and for the database, so it must not run on
+    /// the UI thread.
+    pub fn open(&self, data: &[u8], pin: &[u8], request: &KeyRequest) -> Result<Database> {
+        let pin_key = derive_pin_key(pin, &self.salt)?;
+        let mut parts = self.encrypted.clone();
+        ChaCha20::new((&*pin_key).into(), (&self.nonce).into())
+            .apply_keystream(parts.as_mut_slice());
+        Database::open_with_hardware_key(data, parts, request)
     }
 }
 

@@ -1,15 +1,21 @@
 use super::{
     bytes, hand_out, status, SvDatabase, SV_DEVICE_SECRET_LENGTH, SV_INVALID_ARGUMENT,
-    SV_NOT_FOUND, SV_OK,
+    SV_KEY_REQUIRED, SV_NOT_FOUND, SV_OK,
 };
-use crate::quick_unlock::{self, DeviceSecret, QuickUnlock, Stored, Ticket, DEVICE_SECRET_LENGTH};
+use crate::quick_unlock::{
+    self, DeviceSecret, KeyTicket, QuickUnlock, Stored, Ticket, DEVICE_SECRET_LENGTH,
+};
 use crate::secret::wiping_the_stack;
 
 pub struct SvQuickUnlock(Box<QuickUnlock>);
 
 pub struct SvStoredQuickUnlock(Stored);
 
-pub struct SvTicket(Ticket);
+pub enum SvTicket {
+    Pin(Ticket),
+    // Boxed, so that the smaller form has no unused rest that nothing wipes.
+    PinAndKey(Box<KeyTicket>),
+}
 
 /// Whether a PIN is long enough, digits only and not a simple run.
 ///
@@ -171,7 +177,8 @@ pub unsafe extern "C" fn sv_stored_quick_unlock_free(stored: *mut SvStoredQuickU
 /// without a device secret, for which an empty one stands. The
 /// caller then removes them with `sv_database_disable_quick_unlock`: sealed
 /// with an earlier password or KDF, they may be a faster test for a guessed
-/// password than the file. Runs the KDF: call it off the UI thread.
+/// password than the file. A secret of another wrong length is
+/// `SV_INVALID_ARGUMENT`, and no reason to remove anything. Runs the KDF: call it off the UI thread.
 ///
 /// # Safety
 ///
@@ -190,8 +197,11 @@ pub unsafe extern "C" fn sv_stored_quick_unlock_open(
         return SV_INVALID_ARGUMENT;
     };
     *out = std::ptr::null_mut();
-    let Some(secret) = device_secret(secret, secret_length) else {
+    if secret_length == 0 {
         return SV_NOT_FOUND;
+    }
+    let Some(secret) = device_secret(secret, secret_length) else {
+        return SV_INVALID_ARGUMENT;
     };
     wiping_the_stack(|| match stored.0.open(secret) {
         Ok(Some(quick_unlock)) => {
@@ -334,9 +344,15 @@ pub unsafe extern "C" fn sv_ticket_issue(
     let Some(quick_unlock) = &database.quick_unlock else {
         return SV_NOT_FOUND;
     };
-    wiping_the_stack(|| match Ticket::issue(&database.database, quick_unlock) {
+    let issue = || {
+        Ok(match KeyTicket::issue(&database.database, quick_unlock)? {
+            Some(ticket) => SvTicket::PinAndKey(Box::new(ticket)),
+            None => SvTicket::Pin(Ticket::issue(&database.database, quick_unlock)?),
+        })
+    };
+    wiping_the_stack(|| match issue() {
         Ok(ticket) => {
-            *out = Box::into_raw(Box::new(SvTicket(ticket)));
+            *out = Box::into_raw(Box::new(ticket));
             SV_OK
         }
         Err(error) => status(error),
@@ -372,7 +388,10 @@ pub unsafe extern "C" fn sv_ticket_open(
         return SV_INVALID_ARGUMENT;
     };
     *out = std::ptr::null_mut();
-    hand_out(out, || ticket.0.open(data, pin))
+    match &*ticket {
+        SvTicket::Pin(ticket) => hand_out(out, || ticket.open(data, pin)),
+        SvTicket::PinAndKey(_) => SV_KEY_REQUIRED,
+    }
 }
 
 /// # Safety
@@ -390,7 +409,7 @@ mod tests {
     use super::super::database::{sv_database_create, sv_database_free, sv_database_save};
     use super::super::{SvBytes, SV_INVALID_CREDENTIALS, SV_KDF_STANDARD, SV_LIMIT_EXCEEDED};
     use super::*;
-    use std::ptr::null_mut;
+    use std::ptr::{null, null_mut};
 
     const PIN: &[u8] = b"271828";
 
@@ -487,9 +506,17 @@ mod tests {
                 sv_database_stored_quick_unlock(database, &mut stored),
                 SV_OK
             );
-            for (length, result) in [(0, SV_NOT_FOUND), (secret.len(), SV_OK)] {
+            let other = [7; 32];
+            for (secret, length, result) in [
+                (secret.as_ptr(), 0, SV_NOT_FOUND),
+                (null(), 0, SV_NOT_FOUND),
+                (other.as_ptr(), 32, SV_NOT_FOUND),
+                (null(), 32, SV_INVALID_ARGUMENT),
+                (secret.as_ptr(), 31, SV_INVALID_ARGUMENT),
+                (secret.as_ptr(), 32, SV_OK),
+            ] {
                 assert_eq!(
-                    sv_stored_quick_unlock_open(stored, secret.as_ptr(), length, &mut quick_unlock),
+                    sv_stored_quick_unlock_open(stored, secret, length, &mut quick_unlock),
                     result
                 );
             }
