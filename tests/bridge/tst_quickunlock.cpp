@@ -1,6 +1,7 @@
 // Reopening a locked database with a PIN through the real Vault and core:
 // one attempt, a time limit from the master password on, which is needed to
 // set a PIN, and nothing kept across a restart or for another database.
+#include <QDir>
 #include <QFile>
 #include <QGuiApplication>
 #include <QProcess>
@@ -32,6 +33,12 @@ QVariantMap title(const QString &title)
     QVariantMap fields;
     fields.insert(QStringLiteral("Title"), title);
     return fields;
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 
 // What keepassxc-cli prints, with these lines as its input.
@@ -99,6 +106,9 @@ private slots:
     void showsThatALockWaits();
     void settingsThatDoNotCountAreRemoved();
     void anOlderCopyDoesNotBringThePinBack();
+    void aCopyWithoutThePhoneHasNoPin();
+    void aDamagedDeviceSecretIsReplaced();
+    void anUnreadableDeviceSecretKeepsTheSettings();
 
 private:
     void waitFor(Vault::State state);
@@ -681,6 +691,82 @@ void QuickUnlockTest::anOlderCopyDoesNotBringThePinBack()
     m_vault->lock();
     unlock(Password);
     QCOMPARE(m_vault->quickUnlockHours(), 0);
+}
+
+void QuickUnlockTest::aCopyWithoutThePhoneHasNoPin()
+{
+    enable(6);
+    const QString path = Databases::deviceSecretPath();
+    const QByteArray secret = readFile(path);
+    QCOMPARE(secret.size(), int(SV_DEVICE_SECRET_LENGTH));
+    QCOMPARE(QFile::permissions(path)
+                 & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther),
+             QFile::Permissions());
+
+    // Another PIN and another database keep it, or the first PIN would end.
+    QVERIFY(m_vault->setPin(NewPin, 6, Password));
+    waitForSave();
+    QCOMPARE(readFile(path), secret);
+    m_vault->lock();
+    unlockWithPin(NewPin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+    m_vault->lock();
+
+    // As on another phone: the PIN is off, its settings are removed, and a
+    // new one can be set.
+    QVERIFY(QFile::remove(path));
+    unlock(Password);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+    waitForSave();
+    enable(6);
+    QVERIFY(readFile(path) != secret);
+    m_vault->lock();
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::aDamagedDeviceSecretIsReplaced()
+{
+    enable(6);
+    m_vault->lock();
+    QFile file(Databases::deviceSecretPath());
+    for (const int size : {5, 500}) {
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QByteArray(size, 'x'));
+        file.close();
+        unlock(Password);
+        QCOMPARE(m_vault->state(), Vault::Unlocked);
+        QCOMPARE(m_vault->quickUnlockHours(), 0);
+        waitForSave();
+        enable(6);
+        m_vault->lock();
+        unlockWithPin(Pin);
+        QCOMPARE(m_vault->state(), Vault::Unlocked);
+        m_vault->lock();
+    }
+}
+
+void QuickUnlockTest::anUnreadableDeviceSecretKeepsTheSettings()
+{
+    enable(6);
+    m_vault->lock();
+    const QString path = Databases::deviceSecretPath();
+    const QString aside = path + QStringLiteral("-aside");
+    QVERIFY(QFile::rename(path, aside));
+    QVERIFY(QDir().mkdir(path));
+    unlock(Password);
+    QCOMPARE(m_vault->quickUnlockHours(), 0);
+    QVERIFY(!m_vault->saving());
+    QSignalSpy failed(m_vault.data(), &Vault::setPinFailed);
+    QVERIFY(m_vault->setPin(NewPin, 6, Password));
+    QVERIFY(failed.wait(TimeoutMs));
+    m_vault->lock();
+
+    QVERIFY(QDir().rmdir(path));
+    QVERIFY(QFile::rename(aside, path));
+    unlock(Password);
+    QCOMPARE(m_vault->quickUnlockHours(), 6);
 }
 
 QTEST_MAIN(QuickUnlockTest)

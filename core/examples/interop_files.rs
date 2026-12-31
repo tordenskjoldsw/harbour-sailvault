@@ -88,7 +88,7 @@ fn main() {
     edited
         .set_excluded_from_reports(&first_entry, true, NOW)
         .expect("entry is excluded");
-    QuickUnlock::derive(&edited, b"271828", 6)
+    QuickUnlock::derive(&edited, b"271828", 6, &[7; 32])
         .and_then(|quick_unlock| quick_unlock.store(&mut edited))
         .expect("quick unlock is on");
     let one_more = format!("more\t{}", fixtures.join(EDITED_FIXTURE).display());

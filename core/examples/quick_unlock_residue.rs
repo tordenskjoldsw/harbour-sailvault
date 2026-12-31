@@ -18,7 +18,7 @@ use hkdf::Hkdf;
 use sailvault_core::kdbx::{
     Argon2Variant, CompositeKey, Database, KdfLevel, KdfParameters, OuterHeader,
 };
-use sailvault_core::quick_unlock::QuickUnlock;
+use sailvault_core::quick_unlock::{DeviceSecret, QuickUnlock, DEVICE_SECRET_LENGTH};
 use sha2::{Digest, Sha256, Sha512};
 use zeroize::Zeroizing;
 
@@ -26,6 +26,8 @@ use zeroize::Zeroizing;
 const PASSWORD: &[u8] = b"sailvault-fixture";
 const AES_KDF_DATABASE: &[u8] = include_bytes!("../tests/fixtures/kdbx4-aes-aeskdf.kdbx");
 const PIN: &[u8] = b"271828";
+/// The app keeps it in a file, so finding it in memory is no leak.
+const DEVICE_SECRET: DeviceSecret = [7; DEVICE_SECRET_LENGTH];
 const WRONG_PIN: &[u8] = b"271829";
 const SETTINGS_KEY: &str = "SailVault/Local/QuickUnlock";
 /// Salt, nonce and encrypted key.
@@ -95,6 +97,8 @@ mod api {
         pub fn sv_stored_quick_unlock_free(stored: *mut SvStoredQuickUnlock);
         pub fn sv_stored_quick_unlock_open(
             stored: *const SvStoredQuickUnlock,
+            secret: *const u8,
+            secret_length: usize,
             out: *mut *mut SvQuickUnlock,
         ) -> i32;
         pub fn sv_database_use_quick_unlock(
@@ -110,6 +114,8 @@ mod api {
             pin: *const u8,
             pin_length: usize,
             hours: u32,
+            secret: *const u8,
+            secret_length: usize,
             out: *mut *mut SvQuickUnlock,
         ) -> i32;
         pub fn sv_database_enable_quick_unlock(
@@ -210,7 +216,12 @@ unsafe fn load_quick_unlock(worker: &Worker, database: *mut SvDatabase) {
     let stored = Handle(stored);
     let quick_unlock = worker.run(move || {
         let mut quick_unlock = null_mut();
-        let status = api::sv_stored_quick_unlock_open(stored.get(), &mut quick_unlock);
+        let status = api::sv_stored_quick_unlock_open(
+            stored.get(),
+            DEVICE_SECRET.as_ptr(),
+            DEVICE_SECRET.len(),
+            &mut quick_unlock,
+        );
         assert_eq!(status, SV_OK);
         api::sv_stored_quick_unlock_free(stored.get());
         quick_unlock
@@ -253,6 +264,8 @@ unsafe fn set_pin_and_save(worker: &Worker, database: *mut SvDatabase, path: Pat
                 PIN.as_ptr(),
                 PIN.len(),
                 6,
+                DEVICE_SECRET.as_ptr(),
+                DEVICE_SECRET.len(),
                 &mut quick_unlock
             ),
             SV_OK
@@ -486,9 +499,9 @@ fn secrets(database: &Database, file: &[u8]) -> Secrets {
         KdfParameters::AesKdf { seed, .. } => seed.copy_from_slice(&salt),
     }
     let seal_input = seal_kdf.transform(&key).expect("transformed key");
-    let (extracted, hkdf) = Hkdf::<Sha256>::extract(None, seal_input.as_ref());
+    let (extracted, hkdf) = Hkdf::<Sha256>::extract(Some(&DEVICE_SECRET), seal_input.as_ref());
     let mut seal = [0u8; 64];
-    hkdf.expand(b"SailVault quick unlock 1", &mut seal)
+    hkdf.expand(b"SailVault quick unlock 2", &mut seal)
         .expect("seal");
     let mut secrets = vec![
         ("composite key", composite.clone()),
@@ -613,7 +626,7 @@ fn search_with(kdf: &str, mut database: Database) -> bool {
         std::env::temp_dir().join(format!("sailvault-residue-{}-{kdf}", std::process::id()));
     std::fs::create_dir(&directory).expect("directory");
     let path = directory.join("residue.kdbx");
-    QuickUnlock::derive(&database, PIN, 6)
+    QuickUnlock::derive(&database, PIN, 6, &DEVICE_SECRET)
         .and_then(|quick_unlock| quick_unlock.store(&mut database))
         .expect("PIN is set");
     let file = database.save().expect("file");

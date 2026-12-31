@@ -1528,7 +1528,7 @@ fn without_settings_changed(xml: &str) -> String {
 #[test]
 fn keepassxc_keeps_the_quick_unlock_settings_when_it_saves() {
     let mut database = open(AES_ARGON2D, false);
-    let quick_unlock = QuickUnlock::derive(&database, b"271828", 6).unwrap();
+    let quick_unlock = QuickUnlock::derive(&database, b"271828", 6, &[7; 32]).unwrap();
     quick_unlock.store(&mut database).unwrap();
     let file = TempFile::write("quick-unlock", &database.save().unwrap());
     keepassxc_cli(&["mkdir"], &file, false, &["/Added by KeePassXC"]);
@@ -1538,7 +1538,11 @@ fn keepassxc_keeps_the_quick_unlock_settings_when_it_saves() {
         .unwrap()
         .groups()
         .any(|group| *group.name() == "Added by KeePassXC"));
-    let kept = Stored::read(&saved).unwrap().open().unwrap().unwrap();
+    let kept = Stored::read(&saved)
+        .unwrap()
+        .open(&[7; 32])
+        .unwrap()
+        .unwrap();
     assert_eq!(kept.hours(), 6);
 }
 

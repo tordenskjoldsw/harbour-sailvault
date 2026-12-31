@@ -1,6 +1,9 @@
-use super::{bytes, hand_out, status, SvDatabase, SV_INVALID_ARGUMENT, SV_NOT_FOUND, SV_OK};
+use super::{
+    bytes, hand_out, status, SvDatabase, SV_DEVICE_SECRET_LENGTH, SV_INVALID_ARGUMENT,
+    SV_NOT_FOUND, SV_OK,
+};
 use crate::kdbx::CompositeKey;
-use crate::quick_unlock::{self, QuickUnlock, Stored, Ticket};
+use crate::quick_unlock::{self, DeviceSecret, QuickUnlock, Stored, Ticket, DEVICE_SECRET_LENGTH};
 use crate::secret::wiping_the_stack;
 
 pub struct SvQuickUnlock(Box<QuickUnlock>);
@@ -49,14 +52,41 @@ pub unsafe extern "C" fn sv_database_has_credentials(
     wiping_the_stack(|| opens(Some(password)) || (password.is_empty() && opens(None)))
 }
 
+/// Fills `out` with a new device secret. The caller keeps it outside the
+/// databases and passes it to the functions below.
+///
+/// # Safety
+///
+/// `out` must be null or valid for writes of `SV_DEVICE_SECRET_LENGTH` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sv_device_secret_new(out: *mut u8) -> i32 {
+    let Some(out) = out.cast::<DeviceSecret>().as_mut() else {
+        return SV_INVALID_ARGUMENT;
+    };
+    match quick_unlock::new_device_secret() {
+        Ok(secret) => {
+            *out = secret;
+            SV_OK
+        }
+        Err(error) => status(error),
+    }
+}
+
+const _: () = assert!(SV_DEVICE_SECRET_LENGTH == DEVICE_SECRET_LENGTH);
+
+/// `None` unless it has the length of a device secret.
+unsafe fn device_secret<'a>(secret: *const u8, length: usize) -> Option<&'a DeviceSecret> {
+    bytes(secret, length)?.try_into().ok()
+}
+
 /// Derives a new PIN for the database, which does not change. Runs the KDF
 /// twice: call it off the UI thread.
 ///
 /// # Safety
 ///
 /// `database` must be a live handle that no other thread modifies or frees
-/// meanwhile; `pin` must be valid for reads of `pin_length` bytes; `out` must
-/// be valid for one write. On success `*out` receives a handle for
+/// meanwhile; `pin` and `secret`, the device secret, must be valid for reads
+/// of their lengths; `out` must be valid for one write. On success `*out` receives a handle for
 /// `sv_database_enable_quick_unlock` or `sv_quick_unlock_free`.
 #[no_mangle]
 pub unsafe extern "C" fn sv_quick_unlock_derive(
@@ -64,16 +94,21 @@ pub unsafe extern "C" fn sv_quick_unlock_derive(
     pin: *const u8,
     pin_length: usize,
     hours: u32,
+    secret: *const u8,
+    secret_length: usize,
     out: *mut *mut SvQuickUnlock,
 ) -> i32 {
-    let (Some(database), Some(pin), Some(out)) =
-        (database.as_ref(), bytes(pin, pin_length), out.as_mut())
-    else {
+    let (Some(database), Some(pin), Some(secret), Some(out)) = (
+        database.as_ref(),
+        bytes(pin, pin_length),
+        device_secret(secret, secret_length),
+        out.as_mut(),
+    ) else {
         return SV_INVALID_ARGUMENT;
     };
     *out = std::ptr::null_mut();
     wiping_the_stack(
-        || match QuickUnlock::derive(&database.database, pin, hours) {
+        || match QuickUnlock::derive(&database.database, pin, hours, secret) {
             Ok(quick_unlock) => {
                 *out = Box::into_raw(Box::new(SvQuickUnlock(Box::new(quick_unlock))));
                 SV_OK
@@ -132,26 +167,33 @@ pub unsafe extern "C" fn sv_stored_quick_unlock_free(stored: *mut SvStoredQuickU
     }
 }
 
-/// Opens stored settings; `SV_NOT_FOUND` when they do not count here. The
+/// Opens stored settings; `SV_NOT_FOUND` when they do not count here, as
+/// without a device secret, for which an empty one stands. The
 /// caller then removes them with `sv_database_disable_quick_unlock`: sealed
 /// with an earlier password or KDF, they may be a faster test for a guessed
 /// password than the file. Runs the KDF: call it off the UI thread.
 ///
 /// # Safety
 ///
-/// `stored` must be a live handle no other thread uses; `out` must be valid
-/// for one write. On success `*out` receives a handle for
+/// `stored` must be a live handle no other thread uses; `secret`, the device
+/// secret, must be valid for reads of its length; `out` must be valid for one
+/// write. On success `*out` receives a handle for
 /// `sv_database_use_quick_unlock` or `sv_quick_unlock_free`.
 #[no_mangle]
 pub unsafe extern "C" fn sv_stored_quick_unlock_open(
     stored: *const SvStoredQuickUnlock,
+    secret: *const u8,
+    secret_length: usize,
     out: *mut *mut SvQuickUnlock,
 ) -> i32 {
     let (Some(stored), Some(out)) = (stored.as_ref(), out.as_mut()) else {
         return SV_INVALID_ARGUMENT;
     };
     *out = std::ptr::null_mut();
-    wiping_the_stack(|| match stored.0.open() {
+    let Some(secret) = device_secret(secret, secret_length) else {
+        return SV_NOT_FOUND;
+    };
+    wiping_the_stack(|| match stored.0.open(secret) {
         Ok(Some(quick_unlock)) => {
             *out = Box::into_raw(Box::new(SvQuickUnlock(Box::new(quick_unlock))));
             SV_OK
@@ -388,15 +430,30 @@ mod tests {
             assert!(!has(password, b"a key file"));
             assert!(!has(b"", b""));
 
+            let mut secret = [0; 32];
+            assert_eq!(sv_device_secret_new(secret.as_mut_ptr()), SV_OK);
+            assert_ne!(secret, [0; 32]);
+            let derive = |pin: &[u8], secret: &[u8], out| {
+                sv_quick_unlock_derive(
+                    database,
+                    pin.as_ptr(),
+                    pin.len(),
+                    6,
+                    secret.as_ptr(),
+                    secret.len(),
+                    out,
+                )
+            };
             let mut quick_unlock = null_mut();
             assert_eq!(
-                sv_quick_unlock_derive(database, b"123456".as_ptr(), 6, 6, &mut quick_unlock),
-                SV_INVALID_CREDENTIALS
+                derive(PIN, &secret[..31], &mut quick_unlock),
+                SV_INVALID_ARGUMENT
             );
             assert_eq!(
-                sv_quick_unlock_derive(database, PIN.as_ptr(), PIN.len(), 6, &mut quick_unlock),
-                SV_OK
+                derive(b"123456", &secret, &mut quick_unlock),
+                SV_INVALID_CREDENTIALS
             );
+            assert_eq!(derive(PIN, &secret, &mut quick_unlock), SV_OK);
             assert_eq!(
                 sv_database_enable_quick_unlock(database, quick_unlock),
                 SV_OK
@@ -430,10 +487,12 @@ mod tests {
                 sv_database_stored_quick_unlock(database, &mut stored),
                 SV_OK
             );
-            assert_eq!(
-                sv_stored_quick_unlock_open(stored, &mut quick_unlock),
-                SV_OK
-            );
+            for (length, result) in [(0, SV_NOT_FOUND), (secret.len(), SV_OK)] {
+                assert_eq!(
+                    sv_stored_quick_unlock_open(stored, secret.as_ptr(), length, &mut quick_unlock),
+                    result
+                );
+            }
             sv_stored_quick_unlock_free(stored);
             assert_eq!(sv_database_use_quick_unlock(database, quick_unlock), SV_OK);
             assert_eq!(sv_database_quick_unlock_hours(database), 3);

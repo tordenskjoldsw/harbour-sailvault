@@ -18,6 +18,32 @@ namespace {
 // 1 GiB, from adding up.
 QMutex keyDerivation;
 
+// Empty when there is none yet or it is damaged. The caller wipes secret.
+int readDeviceSecret(QByteArray &secret)
+{
+    const QString path = Databases::deviceSecretPath();
+    if (!QFile::exists(path))
+        return SV_OK;
+    const int status = readBoundedFile(path, SV_DEVICE_SECRET_LENGTH, secret);
+    if (status == SV_OK && secret.size() != SV_DEVICE_SECRET_LENGTH)
+        secureWipe(secret);
+    return status == StatusTooLarge ? SV_OK : status;
+}
+
+// As readDeviceSecret, but creates a missing or damaged one.
+int readOrCreateDeviceSecret(QByteArray &secret)
+{
+    int status = readDeviceSecret(secret);
+    if (status != SV_OK || !secret.isEmpty())
+        return status;
+    const QString path = Databases::deviceSecretPath();
+    if (QFile::exists(path) && !QFile::remove(path))
+        return StatusFileUnwritable;
+    secret = QByteArray(SV_DEVICE_SECRET_LENGTH, '\0');
+    status = sv_device_secret_new(reinterpret_cast<uint8_t *>(secret.data()));
+    return status == SV_OK ? createNewFile(path, secret) : status;
+}
+
 int openWith(const QByteArray &data, const QByteArray &keyFile, const QByteArray &password,
              bool hasPassword, SvDatabase **database)
 {
@@ -137,11 +163,14 @@ QuickUnlockTask::QuickUnlockTask(Vault *vault, int attempt, CoreStoredQuickUnloc
 void QuickUnlockTask::run()
 {
     SvQuickUnlock *opened = nullptr;
-    int status;
-    {
+    QByteArray secret;
+    int status = readDeviceSecret(secret);
+    if (status == SV_OK) {
         const QMutexLocker locker(&keyDerivation);
-        status = sv_stored_quick_unlock_open(m_stored.get(), &opened);
+        status = sv_stored_quick_unlock_open(m_stored.get(), bytePointer(secret),
+                                             static_cast<size_t>(secret.size()), &opened);
     }
+    secureWipe(secret);
     // Before the result, which may let the vault lock.
     m_stored.reset();
     CoreQuickUnlock quickUnlock(opened);
@@ -170,10 +199,15 @@ PinTask::~PinTask()
 void PinTask::run()
 {
     SvQuickUnlock *derived = nullptr;
-    const int status = sv_quick_unlock_derive(m_database, bytePointer(m_pin),
-                                              static_cast<size_t>(m_pin.size()), m_hours,
-                                              &derived);
+    QByteArray secret;
+    int status = readOrCreateDeviceSecret(secret);
+    if (status == SV_OK)
+        status = sv_quick_unlock_derive(m_database, bytePointer(m_pin),
+                                        static_cast<size_t>(m_pin.size()), m_hours,
+                                        bytePointer(secret), static_cast<size_t>(secret.size()),
+                                        &derived);
     CoreQuickUnlock quickUnlock(derived);
+    secureWipe(secret);
     secureWipe(m_pin);
     if (QMetaObject::invokeMethod(m_vault, "onPinDerived", Qt::QueuedConnection,
                                   Q_ARG(int, m_attempt), Q_ARG(int, status),

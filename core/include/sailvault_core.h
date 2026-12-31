@@ -162,10 +162,17 @@ bool sv_pin_acceptable(const uint8_t *pin, size_t pin_length);
 bool sv_database_has_credentials(const SvDatabase *database, const uint8_t *password,
                                  size_t password_length, const uint8_t *key_file,
                                  size_t key_file_length);
-/* Derives a new PIN for the database without changing it. Runs the KDF
- * twice; call off the UI thread while nothing modifies database. */
+enum { SV_DEVICE_SECRET_LENGTH = 32 };
+/* A new random secret, written to out. The caller keeps it on this device,
+ * outside the databases: without it nobody can try PINs against a copy of
+ * the file, even with the master password. */
+int32_t sv_device_secret_new(uint8_t *out);
+/* Derives a new PIN for the database without changing it. secret is the
+ * device secret. Runs the KDF twice; call off the UI thread while nothing
+ * modifies database. */
 int32_t sv_quick_unlock_derive(const SvDatabase *database, const uint8_t *pin, size_t pin_length,
-                               uint32_t hours, SvQuickUnlock **out);
+                               uint32_t hours, const uint8_t *secret, size_t secret_length,
+                               SvQuickUnlock **out);
 void sv_quick_unlock_free(SvQuickUnlock *quick_unlock);
 /* An opened database has its quick unlock off until its stored settings are
  * opened and used. The first call copies them, with the key that opens them;
@@ -173,10 +180,11 @@ void sv_quick_unlock_free(SvQuickUnlock *quick_unlock);
 int32_t sv_database_stored_quick_unlock(const SvDatabase *database, SvStoredQuickUnlock **out);
 void sv_stored_quick_unlock_free(SvStoredQuickUnlock *stored);
 /* Runs the KDF; call off the UI thread. SV_NOT_FOUND when the settings do
- * not count here; then remove them with sv_database_disable_quick_unlock:
+ * not count here, as with an empty secret; then remove them with sv_database_disable_quick_unlock:
  * sealed with an earlier password or KDF, they may be a faster test for a
  * guessed password than the file. */
-int32_t sv_stored_quick_unlock_open(const SvStoredQuickUnlock *stored, SvQuickUnlock **out);
+int32_t sv_stored_quick_unlock_open(const SvStoredQuickUnlock *stored, const uint8_t *secret,
+                                    size_t secret_length, SvQuickUnlock **out);
 /* Always consumes quick_unlock; the database itself does not change. */
 int32_t sv_database_use_quick_unlock(SvDatabase *database, SvQuickUnlock *quick_unlock);
 /* 0 while the quick unlock is off. */

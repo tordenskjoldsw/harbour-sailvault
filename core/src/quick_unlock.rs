@@ -1,10 +1,12 @@
 //! Reopening a locked database with a PIN (`PLAN.md` section 14).
 //!
 //! The database stores a key derived from the PIN, not the PIN, and seals it
-//! with a key from the composite key and the database's own KDF. Parsing and
+//! with a key from the composite key, the database's own KDF and a random
+//! secret that only this device keeps: a copy of the file and the master
+//! password are not enough to try PINs against it. Parsing and
 //! saving leave copies of that text in memory: after a lock they reveal
 //! nothing and test a guessed master password no faster than the file does.
-//! Settings from a database with other credentials do not count. On a lock
+//! Settings from other credentials or another device do not count. On a lock
 //! the PIN's key encrypts the composite key into a `Ticket`, which stays in
 //! RAM only. Opening derives the key from the entered PIN again and unlocks
 //! the file as usual: a wrong PIN is a wrong composite key, and a guess
@@ -27,15 +29,17 @@ use crate::kdbx::{
 use crate::random;
 
 const SETTINGS_KEY: &str = "QuickUnlock";
-const SETTINGS_VERSION: &str = "1";
-// The PIN's key derivation in version 1: Argon2id with the parameters of a
+/// Version 1, without the device's secret, was never released.
+const SETTINGS_VERSION: &str = "2";
+// The PIN's key derivation in version 2: Argon2id with the parameters of a
 // new database at its Standard level.
 const ARGON2_ITERATIONS: u64 = 3;
 const ARGON2_MEMORY_BYTES: u64 = 256 << 20;
 const ARGON2_PARALLELISM: u32 = 4;
 const ARGON2_VERSION: u32 = 0x13;
-const SEAL_CONTEXT: &[u8] = b"SailVault quick unlock 1";
+const SEAL_CONTEXT: &[u8] = b"SailVault quick unlock 2";
 const SEAL_LENGTH: usize = 2 * KEY_LENGTH;
+pub const DEVICE_SECRET_LENGTH: usize = 32;
 const SALT_LENGTH: usize = 32;
 const NONCE_LENGTH: usize = 12;
 const MIN_PIN_LENGTH: usize = 6;
@@ -59,6 +63,14 @@ pub fn is_acceptable_pin(pin: &[u8]) -> bool {
         && !(1..=pin.len() / 2).any(repeats)
 }
 
+/// Random, and the same for every database on this device. The caller keeps
+/// it outside the databases.
+pub type DeviceSecret = [u8; DEVICE_SECRET_LENGTH];
+
+pub fn new_device_secret() -> Result<DeviceSecret> {
+    Ok(random::array()?)
+}
+
 /// The quick unlock of an open database.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct QuickUnlock {
@@ -71,7 +83,12 @@ pub struct QuickUnlock {
 impl QuickUnlock {
     /// A new PIN for `database`. Runs the KDF for the PIN and for the seal,
     /// so it must not run on the UI thread.
-    pub fn derive(database: &Database, pin: &[u8], hours: u32) -> Result<Self> {
+    pub fn derive(
+        database: &Database,
+        pin: &[u8],
+        hours: u32,
+        device_secret: &DeviceSecret,
+    ) -> Result<Self> {
         if !is_acceptable_pin(pin) {
             return Err(KdbxError::InvalidCredentials);
         }
@@ -81,7 +98,12 @@ impl QuickUnlock {
             hours,
             salt,
             pin_key: *derive_pin_key(pin, &salt)?,
-            seal: *derive_seal(&database.header().kdf, database.composite_key(), &salt)?,
+            seal: *derive_seal(
+                &database.header().kdf,
+                database.composite_key(),
+                &salt,
+                device_secret,
+            )?,
         })
     }
 
@@ -136,9 +158,9 @@ impl Stored {
     }
 
     /// `None` when the settings are damaged or were sealed for other
-    /// credentials or another key derivation. Runs the KDF, so it must not
-    /// run on the UI thread.
-    pub fn open(&self) -> Result<Option<QuickUnlock>> {
+    /// credentials, another key derivation or another device. Runs the KDF,
+    /// so it must not run on the UI thread.
+    pub fn open(&self, device_secret: &DeviceSecret) -> Result<Option<QuickUnlock>> {
         let Some((content, tag)) = self.text.rsplit_once(';') else {
             return Ok(None);
         };
@@ -149,7 +171,7 @@ impl Stored {
             hours,
             salt,
             pin_key: sealed_key,
-            seal: *derive_seal(&self.kdf, &self.key, &salt)?,
+            seal: *derive_seal(&self.kdf, &self.key, &salt, device_secret)?,
         };
         let genuine = STANDARD
             .decode(tag)
@@ -210,15 +232,17 @@ fn derive_pin_key(pin: &[u8], salt: &[u8; SALT_LENGTH]) -> Result<Zeroizing<[u8;
 
 /// The keys of the seal: ChaCha20 and HMAC-SHA-256. They come from the
 /// composite key through the database's own KDF, or the settings would tell
-/// faster than the file whether a guessed master password is right.
+/// faster than the file whether a guessed master password is right. The
+/// device's secret salts the extraction.
 fn derive_seal(
     kdf: &KdfParameters,
     key: &CompositeKey,
     salt: &[u8; SALT_LENGTH],
+    device_secret: &DeviceSecret,
 ) -> Result<Zeroizing<[u8; SEAL_LENGTH]>> {
     let transformed = kdf.with_seed(*salt).transform(key)?;
     let mut seal = Zeroizing::new([0u8; SEAL_LENGTH]);
-    Hkdf::<Sha256>::new(None, transformed.as_ref())
+    Hkdf::<Sha256>::new(Some(device_secret), transformed.as_ref())
         .expand(SEAL_CONTEXT, seal.as_mut())
         .expect("two SHA-256 outputs are a valid length");
     Ok(seal)
@@ -268,6 +292,7 @@ mod tests {
 
     const NOW: i64 = 1_767_261_600;
     const PIN: &[u8] = b"271828";
+    const DEVICE: DeviceSecret = [7; DEVICE_SECRET_LENGTH];
 
     fn database(password: &[u8]) -> Database {
         let key = CompositeKey::new(Some(password), Some(b"key file")).unwrap();
@@ -281,13 +306,13 @@ mod tests {
     }
 
     fn turn_on(database: &mut Database) -> QuickUnlock {
-        let quick_unlock = QuickUnlock::derive(database, PIN, 6).unwrap();
+        let quick_unlock = QuickUnlock::derive(database, PIN, 6, &DEVICE).unwrap();
         quick_unlock.store(database).unwrap();
         quick_unlock
     }
 
     fn load(database: &Database) -> Option<QuickUnlock> {
-        Stored::read(database)?.open().unwrap()
+        Stored::read(database)?.open(&DEVICE).unwrap()
     }
 
     fn hours(database: &Database) -> Option<u32> {
@@ -325,7 +350,7 @@ mod tests {
         ] {
             assert!(!is_acceptable_pin(pin.as_bytes()), "{pin}");
         }
-        assert!(QuickUnlock::derive(&database(b"mine"), b"123456", 6).is_err());
+        assert!(QuickUnlock::derive(&database(b"mine"), b"123456", 6, &DEVICE).is_err());
     }
 
     #[test]
@@ -373,7 +398,7 @@ mod tests {
         assert_eq!(hours(&database), Some(12));
         assert!(quick_unlock.set_hours(24).is_err());
         assert_eq!(quick_unlock.hours(), 12);
-        assert!(QuickUnlock::derive(&database, PIN, 24).is_err());
+        assert!(QuickUnlock::derive(&database, PIN, 24, &DEVICE).is_err());
 
         assert!(remove(&mut database));
         assert_eq!(hours(&database), None);
@@ -386,7 +411,7 @@ mod tests {
         let valid = database.custom_data(&settings_key()).unwrap();
         for damaged in [
             String::new(),
-            valid.replacen("1;", "2;", 1),
+            valid.replacen("2;", "1;", 1),
             valid.replacen(";6;", ";12;", 1),
             format!("{};", *valid),
             valid[..valid.len() - 8].to_owned(),
@@ -409,6 +434,17 @@ mod tests {
             .unwrap();
         assert_eq!(hours(&database), None);
         assert!(remove(&mut database));
+    }
+
+    /// A copy of the file and the master password do not give away the PIN.
+    #[test]
+    fn settings_of_another_device_count_as_off() {
+        let database = with_pin(b"mine");
+        let stored = Stored::read(&database).unwrap();
+        assert!(stored.open(&DEVICE).unwrap().is_some());
+        let other = new_device_secret().unwrap();
+        assert_ne!(other, new_device_secret().unwrap());
+        assert!(stored.open(&other).unwrap().is_none());
     }
 
     #[test]
@@ -436,7 +472,7 @@ mod tests {
             .transform(database.composite_key())
             .unwrap();
         let mut seal = [0u8; SEAL_LENGTH];
-        Hkdf::<Sha256>::new(None, transformed.as_ref())
+        Hkdf::<Sha256>::new(Some(&DEVICE), transformed.as_ref())
             .expand(SEAL_CONTEXT, &mut seal)
             .unwrap();
         assert_eq!(load(&database).unwrap().seal, seal);

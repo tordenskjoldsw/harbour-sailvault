@@ -669,17 +669,21 @@ Decided:
   The PIN is set once and stays until it is changed or turned off, since
   setting it after every start would keep people from using it. For that
   the database's own CustomData holds a key derived from the PIN with
-  Argon2id, and the limit; nothing is stored outside the encrypted file.
-  The key is sealed with a key from the composite key and the database's
-  own KDF: parsing and saving leave copies of the text in memory, which
-  must neither reveal the key nor test a guessed master password faster
-  than the file does. After an unlock the KDF runs once more for that, in
+  Argon2id, and the limit. The key is sealed with a key from the composite
+  key, the database's own KDF and a random secret that only this phone
+  keeps (`device-secret` in the private data directory): parsing and
+  saving leave copies of the text in memory, which must neither reveal the
+  key nor test a guessed master password faster than the file does. After an unlock the KDF runs once more for that, in
   the background; a lock waits for it. Changing the KDF or the password in
   another program turns the quick unlock off, and the app then removes the
   old settings, which could be a faster test than the file.
-  Settings from a database with other credentials do not count.
-  Cost: whoever opens a copy with the master password can guess the PIN
-  from it, so the app advises against using the phone's code. A merge
+  Settings from other credentials or another phone do not count.
+  The secret of the phone (added 2026-12-31) keeps a copy of the database,
+  for example on Nextcloud, from giving away the PIN to someone who knows
+  the master password. It opens nothing by itself, survives updates with
+  the databases, and when it is lost the PIN is off until it is set again.
+  Someone with that file, the database and the master password can still
+  guess the PIN, so the app advises against using the phone's code. A merge
   never takes the setting from another copy, and adding a database removes
   it before the copy is stored: a PIN someone else knows must not open it here.
   On a lock only the composite key stays in RAM, encrypted with the PIN's

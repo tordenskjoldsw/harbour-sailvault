@@ -35,6 +35,8 @@ public:
     static QString keyFilePath(const QString &name);
     static QString backupDirectory();
     static QString settingsPath();
+    // The random secret that ties the PIN of a quick unlock to this phone.
+    static QString deviceSecretPath();
     // The settings group with the state of the last sync of name.
     static QString syncSettingsGroup(const QString &name);
     // Drops that state; false when it could not be written.

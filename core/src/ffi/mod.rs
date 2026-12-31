@@ -70,6 +70,7 @@ pub const SV_COLUMN_GROUP: u32 = 2;
 pub const SV_CURRENT_VERSION: i64 = -1;
 
 pub const SV_UUID_LENGTH: usize = 16;
+pub const SV_DEVICE_SECRET_LENGTH: usize = 32;
 const UUID_LENGTH: usize = SV_UUID_LENGTH;
 
 pub struct SvDatabase {

@@ -82,6 +82,11 @@ QString Databases::settingsPath()
         + QStringLiteral("/settings.ini");
 }
 
+QString Databases::deviceSecretPath()
+{
+    return dataDirectory(QStringLiteral("device-secret"));
+}
+
 QString Databases::syncSettingsGroup(const QString &name)
 {
     return QStringLiteral("sync-") + name;

@@ -17,7 +17,8 @@ device yet.
 | Master password | Typed into the unlock page; never stored |
 | Database file | `~/.local/share/de.tordenskjold/sailvault/databases/<name>.kdbx`, owner-only permissions |
 | Key file | `~/.local/share/de.tordenskjold/sailvault/keyfiles/<name>.key`, unencrypted, owner-only permissions; read into RAM during unlock |
-| PIN of the quick unlock, if turned on | Typed into the unlock page; a key derived from it is stored in the database, encrypted like every entry |
+| PIN of the quick unlock, if turned on | Typed into the unlock page; a key derived from it is stored in the database, sealed with a secret of this phone |
+| Secret of this phone for the PIN | `~/.local/share/de.tordenskjold/sailvault/device-secret`, random, unencrypted, owner-only permissions; opens nothing by itself |
 | Clipboard content | The system clipboard, for up to 30 seconds after a copy |
 | Backups | `~/.local/share/de.tordenskjold/sailvault/backups/`: the three newest versions the app replaced, encrypted like the database |
 | Name of the last database, ETag and file digest of the last sync | `~/.config/de.tordenskjold/sailvault/settings.ini` (no secrets) |
@@ -142,7 +143,9 @@ Protected:
   attempt and at the time limit; if the phone sleeps then, within a minute
   after it wakes up.
 - The key derived from the PIN is stored in the database, sealed with a key
-  from the composite key and the database's own KDF. Copies of that text can
+  from the composite key, the database's own KDF and a random secret that
+  only this phone keeps. A copy of the database, for example on Nextcloud,
+  does not give away the PIN, even with the master password. Copies of that text can
   stay in buffers that are not wiped (see the known limits). They do not
   open the encrypted key, and testing a guessed master password or PIN
   against them costs one run of that KDF, as with the file. The app opens
@@ -173,9 +176,10 @@ Limits:
 - The PIN typed into the unlock page is a Qt string like the master
   password and is freed without being wiped (see the known limits). Code
   that reads the memory may find it.
-- Whoever opens a copy of the database with the master password can guess
-  the PIN from it. That matters where the PIN is used elsewhere, so the app
-  says so when a PIN is set and advises against the phone's own code.
+- Whoever has the master password, the database and the secret of the
+  phone, so access to the app's private files, can guess the PIN. That
+  matters where the PIN is used elsewhere, so the app advises against that
+  and against the phone's own code.
 - When a change to the PIN cannot be saved, or the app closes before it is,
   the previous PIN applies again after the next unlock with the master
   password, like any change that was discarded. The app says so when
