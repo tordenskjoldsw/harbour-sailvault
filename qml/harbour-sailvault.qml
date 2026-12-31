@@ -9,6 +9,24 @@ ApplicationWindow {
     // A notice would expire while the app is in the background, so the
     // unlock page shows the reason until the next unlock.
     property bool lockedAutomatically: false
+    property Item keyPage
+
+    // Waits for a page change and for the page of an earlier prompt to go.
+    function askForKey() {
+        if (vault.keyPrompt !== Vault.NoKeyPrompt && !keyPage && !pageStack.busy)
+            keyPage = pageStack.push(Qt.resolvedUrl("pages/HardwareKeyPage.qml"))
+    }
+
+    onKeyPageChanged: askForKey()
+
+    // A page that changed something often closes itself next; the prompt would
+    // get in its way.
+    Timer {
+        id: askTimer
+
+        interval: 0
+        onTriggered: window.askForKey()
+    }
 
     // Silica labels default to Text.AutoText, so markup in an entry title or
     // a file name would render inside headers, buttons and notices. The
@@ -25,7 +43,18 @@ ApplicationWindow {
     allowedOrientations: defaultAllowedOrientations
 
     Connections {
+        target: pageStack
+        onBusyChanged: window.askForKey()
+    }
+
+    Connections {
         target: vault
+        onKeyPromptChanged: {
+            askTimer.start()
+            // The cover asked to lock, and the user has to decide.
+            if (vault.keyPrompt === Vault.KeyToLock)
+                window.activate()
+        }
         onStateChanged: {
             if (vault.state === Vault.Unlocked)
                 window.lockedAutomatically = false
@@ -38,10 +67,13 @@ ApplicationWindow {
         // The notice belongs to the database that locked.
         onDatabaseNameChanged: window.lockedAutomatically = false
         onSaveFailed: {
-            Notices.show(vault.error === Vault.FileUnwritable
+            Notices.show(vault.error === Vault.KeyNeeded
+                         ? qsTr("Not saved yet: the hardware key is needed")
+                         : vault.error === Vault.FileUnwritable
                          ? qsTr("The database file could not be written")
                          : qsTr("The database could not be saved"), Notice.Long)
         }
+        onChangeFailed: Notices.show(qsTr("A change could not be made"), Notice.Long)
         onSavedOverChangedFile: {
             Notices.show(qsTr("Another program had changed the database file. Its version is kept in the backups."),
                          Notice.Long)

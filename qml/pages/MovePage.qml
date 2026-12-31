@@ -45,7 +45,7 @@ Page {
             id: item
 
             height: Theme.itemSizeMedium
-            enabled: !vault.saving
+            enabled: !vault.busy
 
             onClicked: page.moveTo(model.id, model.title)
 

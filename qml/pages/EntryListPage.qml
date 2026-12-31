@@ -26,12 +26,15 @@ Page {
     }
 
     function restoreItem(itemId) {
-        if (vault.restore(itemId))
-            Notices.show(qsTr("Restored"), Notice.Short)
+        Notices.show(vault.restore(itemId) ? qsTr("Restored") : qsTr("Not restored"), Notice.Short)
     }
 
     RemorsePopup {
         id: remorse
+    }
+
+    SyncText {
+        id: syncText
     }
 
     // A certificate or a configuration to confirm interrupts: syncing stops
@@ -113,7 +116,7 @@ Page {
             }
             MenuItem {
                 text: qsTr("Lock")
-                onClicked: vault.lock()
+                onClicked: vault.requestLock()
             }
             MenuItem {
                 text: qsTr("Sync now")
@@ -124,26 +127,27 @@ Page {
             MenuItem {
                 text: qsTr("Save")
                 visible: vault.dirty && !vault.saving
+                enabled: !vault.busy
                 onClicked: vault.save()
             }
             MenuItem {
                 text: qsTr("Empty recycle bin")
                 visible: page.groupId.length > 0 && page.groupId === page.recycleBinId
-                enabled: !vault.saving && listView.count > 0
+                enabled: !vault.busy && listView.count > 0
                 onClicked: remorse.execute(qsTr("Emptying the recycle bin"),
                                            function() { vault.emptyRecycleBin() })
             }
             MenuItem {
                 text: qsTr("New group")
                 visible: !page.inRecycleBin
-                enabled: !vault.saving
+                enabled: !vault.busy
                 onClicked: pageStack.push(Qt.resolvedUrl("GroupDialog.qml"),
                                           { "parentId": page.groupId })
             }
             MenuItem {
                 text: qsTr("New entry")
                 visible: !page.inRecycleBin
-                enabled: !vault.saving
+                enabled: !vault.busy
                 onClicked: pageStack.push(Qt.resolvedUrl("EntryDialog.qml"),
                                           { "groupId": page.groupId })
             }
@@ -187,13 +191,13 @@ Page {
                     MenuItem {
                         text: qsTr("Restore")
                         visible: page.inRecycleBin
-                        enabled: !vault.saving
+                        enabled: !vault.busy
                         onClicked: page.restoreItem(model.id)
                     }
                     MenuItem {
                         text: qsTr("Rename")
                         visible: !page.inRecycleBin && !groupContextMenu.isRecycleBin
-                        enabled: !vault.saving
+                        enabled: !vault.busy
                         onClicked: pageStack.push(Qt.resolvedUrl("GroupDialog.qml"),
                                                   { "groupId": model.id,
                                                     "currentName": model.title })
@@ -201,13 +205,13 @@ Page {
                     MenuItem {
                         text: qsTr("Move")
                         visible: !page.inRecycleBin && !groupContextMenu.isRecycleBin
-                        enabled: !vault.saving
+                        enabled: !vault.busy
                         onClicked: pageStack.push(Qt.resolvedUrl("MovePage.qml"),
                                                   { "itemId": model.id, "isGroup": true })
                     }
                     MenuItem {
                         text: qsTr("Delete")
-                        enabled: !vault.saving
+                        enabled: !vault.busy
                         onClicked: page.deleteItem(model.id, true)
                     }
                 }
@@ -220,26 +224,26 @@ Page {
                     MenuItem {
                         text: qsTr("Restore")
                         visible: page.inRecycleBin
-                        enabled: !vault.saving
+                        enabled: !vault.busy
                         onClicked: page.restoreItem(model.id)
                     }
                     MenuItem {
                         text: qsTr("Edit")
                         visible: !page.inRecycleBin
-                        enabled: !vault.saving
+                        enabled: !vault.busy
                         onClicked: pageStack.push(Qt.resolvedUrl("EntryDialog.qml"),
                                                   { "entryId": model.id })
                     }
                     MenuItem {
                         text: qsTr("Move")
                         visible: !page.inRecycleBin
-                        enabled: !vault.saving
+                        enabled: !vault.busy
                         onClicked: pageStack.push(Qt.resolvedUrl("MovePage.qml"),
                                                   { "itemId": model.id, "isGroup": false })
                     }
                     MenuItem {
                         text: qsTr("Delete")
-                        enabled: !vault.saving
+                        enabled: !vault.busy
                         onClicked: page.deleteItem(model.id, false)
                     }
                     MenuItem {

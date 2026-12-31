@@ -21,16 +21,18 @@ Page {
     // A report waits for a running save or merge and runs again once an
     // entry was changed from here.
     function refresh() {
-        if (stale && status === PageStatus.Active && unlocked && !vault.saving && !vault.merging
-                && !vault.reporting && vault.startPasswordReport())
+        if (stale && status === PageStatus.Active && unlocked && !vault.busy
+                && vault.startPasswordReport())
             stale = false
     }
 
     // The list shows the change at once; the report that follows the save
     // confirms it and updates the counts of shared passwords.
     function exclude(entry) {
-        if (!vault.setExcludedFromReports(entry.id, true))
+        if (!vault.setExcludedFromReports(entry.id, true)) {
+            Notices.show(qsTr("The entry could not be changed"), Notice.Short)
             return
+        }
         entries = entries.filter(function (other) { return other.id !== entry.id })
         excluded = excluded.concat([entry])
     }
@@ -70,9 +72,7 @@ Page {
             page.stale = true
             page.refresh()
         }
-        onSavingChanged: page.refresh()
-        onMergingChanged: page.refresh()
-        onReportingChanged: page.refresh()
+        onBusyChanged: page.refresh()
         onStateChanged: {
             if (!page.unlocked) {
                 page.entries = []
@@ -91,7 +91,7 @@ Page {
         PullDownMenu {
             MenuItem {
                 text: qsTr("Lock")
-                onClicked: vault.lock()
+                onClicked: vault.requestLock()
             }
             MenuItem {
                 //: %1 is the number of entries left out of the password report
@@ -140,7 +140,7 @@ Page {
                 ContextMenu {
                     MenuItem {
                         text: qsTr("Exclude from report")
-                        enabled: !vault.saving && !vault.merging && !vault.reporting
+                        enabled: !vault.busy
                         onClicked: page.exclude(modelData)
                     }
                 }

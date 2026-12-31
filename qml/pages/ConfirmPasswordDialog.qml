@@ -8,7 +8,7 @@ Dialog {
 
     property alias password: passwordField.text
 
-    canAccept: passwordField.correct
+    canAccept: passwordField.correct && !vault.busy
     allowedOrientations: Orientation.All
 
     Column {

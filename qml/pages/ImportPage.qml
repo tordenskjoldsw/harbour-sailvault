@@ -24,7 +24,7 @@ Page {
         case Importer.WrongPassword: return qsTr("Wrong export password")
         case Importer.Corrupted: return qsTr("The export is damaged")
         case Importer.NotAdded: return qsTr("The entries could not be added to the database")
-        case Importer.NotSaved: return qsTr("The entries were added but could not be saved. The export file is kept.")
+        case Importer.NotSaved: return qsTr("The entries were added but are not saved. The export file is kept.")
         case Importer.FileChanged: return qsTr("The file changed while it was read. Select it again.")
         default: return ""
         }

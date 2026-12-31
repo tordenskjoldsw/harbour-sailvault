@@ -5,6 +5,8 @@ import "../components"
 // Asks whether to trust a server certificate the phone does not, shown by
 // its SHA-256 fingerprint. Accepting pins exactly this certificate.
 Dialog {
+    // Trusting it is a change of the database.
+    canAccept: !vault.busy
     allowedOrientations: Orientation.All
 
     onAccepted: sync.trustCertificate()

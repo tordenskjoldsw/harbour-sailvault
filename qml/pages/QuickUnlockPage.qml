@@ -6,14 +6,16 @@ Page {
     id: page
 
     readonly property bool pinSet: vault.quickUnlockHours > 0
-    readonly property bool idle: !vault.saving && !vault.merging
-                                 && !vault.loadingQuickUnlock
-                                 && !vault.reporting
+    readonly property bool usesHardwareKey: databases.hardwareKeySlot(vault.databaseName) > 0
+    readonly property bool idle: !vault.busy && !vault.loadingQuickUnlock
+    // Does not change while the database is open.
+    readonly property bool available: pinSet || vault.canSetPin()
     property bool turningOff
 
     function turnOff() {
         turningOff = vault.disableQuickUnlock()
-        if (!turningOff)
+        // A change that joins others which are not saved starts no save.
+        if (!turningOff || (vault.dirty && !vault.busy))
             showStillOn()
     }
 
@@ -89,13 +91,21 @@ Page {
                 title: qsTr("Quick unlock")
             }
 
+            Paragraph {
+                visible: !page.available
+                text: qsTr("This database opens with the hardware key alone, so it takes no PIN: there is no master password or key file that the PIN could replace.")
+            }
+
             TextSwitch {
+                visible: page.available
                 automaticCheck: false
                 checked: page.pinSet
                 busy: vault.saving || vault.loadingQuickUnlock
                 enabled: page.idle
                 text: qsTr("Unlock with a PIN")
-                description: qsTr("Reopens this database after it locked. A wrong PIN, the time limit or closing the app asks for the master password.")
+                description: page.usesHardwareKey
+                             ? qsTr("Reopens this database after it locked, with the PIN and the hardware key together. A wrong PIN, the time limit or closing the app asks for the master password.")
+                             : qsTr("Reopens this database after it locked, with the PIN alone. A wrong PIN, the time limit or closing the app asks for the master password.")
                 onClicked: {
                     if (page.pinSet)
                         page.turnOff()
@@ -145,9 +155,12 @@ Page {
             }
 
             Paragraph {
+                visible: page.available
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.secondaryHighlightColor
-                text: qsTr("This is less secure than the master password alone: until the time limit, the encrypted key of the database stays in memory, and anyone who knows the PIN and holds your phone can open the database. To require the master password at once, close the app.")
+                text: page.usesHardwareKey
+                      ? qsTr("The PIN replaces the master password and the key file; the hardware key is still needed. This is less secure than the master password with the hardware key: until the time limit, what the PIN replaces stays in memory, encrypted, and anyone who knows the PIN and holds your phone and your hardware key can open the database. To require the master password at once, close the app.")
+                      : qsTr("This is less secure than the master password alone: until the time limit, the encrypted key of the database stays in memory, and anyone who knows the PIN and holds your phone can open the database. To require the master password at once, close the app.")
             }
         }
     }

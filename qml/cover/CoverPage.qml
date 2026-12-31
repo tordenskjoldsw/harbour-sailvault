@@ -37,7 +37,7 @@ CoverBackground {
 
         CoverAction {
             iconSource: "image://theme/icon-m-device-lock"
-            onTriggered: vault.lock()
+            onTriggered: vault.requestLock()
         }
     }
 }

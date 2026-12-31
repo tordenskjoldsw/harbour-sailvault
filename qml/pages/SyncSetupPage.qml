@@ -132,7 +132,8 @@ Page {
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: page.sameServer && !page.working
-                enabled: page.ready && pathField.text.trim() !== sync.storedPath()
+                enabled: page.ready && !vault.busy
+                         && pathField.text.trim() !== sync.storedPath()
                 text: qsTr("Save")
                 onClicked: sync.changePath(pathField.text)
             }

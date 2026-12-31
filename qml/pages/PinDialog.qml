@@ -12,6 +12,7 @@ Dialog {
     readonly property bool acceptablePin: vault.isAcceptablePin(pin)
 
     canAccept: passwordField.correct && acceptablePin && repeatField.text === pin
+               && !vault.busy && !vault.loadingQuickUnlock
     allowedOrientations: Orientation.All
 
     SilicaFlickable {

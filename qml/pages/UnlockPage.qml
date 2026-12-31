@@ -11,7 +11,18 @@ Page {
     // Also while a lock waits for a task: a password entered then would be
     // lost.
     readonly property bool busy: vault.state === Vault.Unlocking || vault.locking
+    // Also after a failed try, which can be repeated.
+    readonly property bool waitingForKey: vault.state === Vault.Unlocking
+                                          && (vault.keyState !== Vault.KeyIdle
+                                              || vault.keyProblem !== Vault.NoError)
     property bool creating
+    // The last unlock failed, but a version is kept that did open.
+    property bool openedVersionKept
+    // The slot of the hardware key that opens the chosen database, 0 for
+    // none. The stored setting has no change signal; it changes on another
+    // page.
+    property int storedKeySlot: databases.hardwareKeySlot(vault.databaseName)
+    readonly property int keySlot: adding ? keyBox.slot : storedKeySlot
     // A file from outside the app is unlocked and stored, instead of a
     // stored database.
     readonly property bool adding: vault.sourcePath.length > 0
@@ -29,8 +40,9 @@ Page {
     readonly property bool passwordError: vault.error === Vault.WrongCredentials
                                           || vault.error === Vault.WrongPin
     readonly property bool keyFileError: adding && vault.error === Vault.InvalidKeyFile
+    readonly property string hardwareKeyError: keyText.problem(vault.error, keySlot)
     readonly property bool databaseError: vault.error !== Vault.NoError && !passwordError
-                                          && !keyFileError
+                                          && !keyFileError && hardwareKeyError.length === 0
 
     function fileName(path) {
         return path.substring(path.lastIndexOf("/") + 1)
@@ -49,8 +61,12 @@ Page {
 
     function errorText(error) {
         switch (error) {
-        case Vault.WrongCredentials: return qsTr("Wrong password or key file")
-        case Vault.WrongPin: return qsTr("Wrong PIN, enter the master password")
+        case Vault.WrongCredentials:
+            return keySlot > 0 ? qsTr("Wrong password, key file or hardware key")
+                               : qsTr("Wrong password or key file")
+        case Vault.WrongPin:
+            return keySlot > 0 ? qsTr("Wrong PIN or hardware key, enter the master password")
+                               : qsTr("Wrong PIN, enter the master password")
         case Vault.InvalidKeyFile: return qsTr("The key file is not valid")
         case Vault.NotKdbx: return qsTr("This file is not a KeePass database")
         case Vault.UnsupportedFormat: return qsTr("This database uses an unsupported format")
@@ -59,9 +75,32 @@ Page {
         case Vault.FileUnreadable: return qsTr("The file cannot be read")
         case Vault.FileUnwritable: return qsTr("The file cannot be written")
         case Vault.FileExists: return qsTr("A database with this name already exists")
-        case Vault.ChangesDiscarded: return qsTr("Changes that could not be saved were discarded when the database locked")
+        case Vault.ChangesDiscarded: return qsTr("Changes that were not saved were discarded when the database locked or the app closed")
         default: return ""
         }
+    }
+
+    // Said before a kept version is offered: a slip is far more likely.
+    function credentialsHint() {
+        if (vault.error !== Vault.WrongCredentials)
+            return ""
+        if (adding)
+            return keySlot > 0 ? qsTr("If the database does not use a hardware key, set \"Hardware key\" to \"None\".")
+                               : qsTr("If the database uses a hardware key, select its slot under \"Hardware key\".")
+        return storedKeySlot > 0
+                ? qsTr("Check the password for typing mistakes. If the database does not use a hardware key, or uses the other slot, change that under \"Hardware key\" in the menu of the database list.")
+                : qsTr("Check the password for typing mistakes. If the database uses a hardware key, set it under \"Hardware key\" in the menu of the database list.")
+    }
+
+    function storedProtection() {
+        if (withPin)
+            return storedKeySlot > 0 ? qsTr("Reopens with the PIN and the hardware key together")
+                                     : qsTr("Reopens with the PIN alone")
+        var keyFile = databases.hasKeyFile(vault.databaseName)
+        if (keyFile && storedKeySlot > 0)
+            return qsTr("Opens with its stored key file and a hardware key")
+        return keyFile ? qsTr("Opens with its stored key file")
+                       : storedKeySlot > 0 ? qsTr("Opens with a hardware key") : ""
     }
 
     function createDatabase() {
@@ -78,7 +117,7 @@ Page {
         if (withPin)
             vault.unlockWithPin(pinField.text)
         else if (adding)
-            vault.addDatabase(addName, passwordField.text, kdfBox.kdfLevel)
+            vault.addDatabase(addName, passwordField.text, kdfBox.kdfLevel, keyBox.slot)
         else
             vault.unlock(passwordField.text)
         passwordField.text = ""
@@ -90,12 +129,16 @@ Page {
     // Swiping back from the entry list leaves the database, so it locks
     // instead of staying open behind a page that looks locked.
     onStatusChanged: {
-        if (status === PageStatus.Inactive)
+        if (status === PageStatus.Inactive) {
             pinField.text = ""
+            if (waitingForKey)
+                vault.cancelKey()
+        }
         if (status === PageStatus.Active) {
             if (vault.state === Vault.Unlocked)
-                vault.lock()
+                vault.requestLock()
             storedNames = databases.names()
+            storedKeySlot = databases.hardwareKeySlot(vault.databaseName)
             // A single database needs no choice, also after the chosen one
             // was deleted.
             if (vault.databaseName.length === 0 && storedNames.length === 1)
@@ -105,9 +148,22 @@ Page {
 
     Component.onCompleted: nameField.text = baseName(vault.sourcePath)
 
+    HardwareKeyText {
+        id: keyText
+    }
+
     Connections {
         target: vault
-        onSourcePathChanged: nameField.text = page.baseName(vault.sourcePath)
+        onDatabaseNameChanged: page.storedKeySlot = databases.hardwareKeySlot(vault.databaseName)
+        onSourcePathChanged: {
+            nameField.text = page.baseName(vault.sourcePath)
+            keyBox.select(0)
+        }
+        onErrorChanged: {
+            page.openedVersionKept = !page.adding
+                    && [Vault.WrongCredentials, Vault.Corrupted, Vault.NotKdbx].indexOf(vault.error) >= 0
+                    && databases.hasOpenedVersion(vault.databaseName)
+        }
         onStateChanged: {
             if (vault.state !== Vault.Unlocking)
                 page.creating = false
@@ -174,6 +230,7 @@ Page {
             width: parent.width
             spacing: Theme.paddingMedium
             enabled: !page.busy
+            visible: !page.waitingForKey
 
             PageHeader {
                 title: "SailVault"
@@ -190,8 +247,7 @@ Page {
                                                      : Theme.secondaryHighlightColor
                 description: page.databaseError ? page.errorText(vault.error)
                            : page.adding ? qsTr("SailVault keeps its own copy, which other apps cannot read")
-                           : databases.hasKeyFile(vault.databaseName) ? qsTr("Opens with its stored key file")
-                           : ""
+                           : page.storedProtection()
                 onClicked: pageStack.push(page.adding ? sourcePicker
                                                       : Qt.resolvedUrl("DatabasesPage.qml"))
             }
@@ -234,6 +290,12 @@ Page {
                 onClicked: pageStack.push(keyFilePicker)
             }
 
+            HardwareKeyComboBox {
+                id: keyBox
+
+                visible: page.adding
+            }
+
             PinInput {
                 id: pinField
 
@@ -256,6 +318,26 @@ Page {
                     if (text.length > 0)
                         vault.clearError()
                 }
+            }
+
+            Paragraph {
+                visible: page.hasDatabase && text.length > 0
+                color: Theme.errorColor
+                text: page.hardwareKeyError
+            }
+
+            Paragraph {
+                visible: text.length > 0
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.secondaryHighlightColor
+                text: page.credentialsHint()
+            }
+
+            Paragraph {
+                visible: page.openedVersionKept
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.secondaryHighlightColor
+                text: qsTr("Only if the database still does not open although everything is right, its last save may be unreadable. \"Restore last opened version\" in the menu of the database list then brings back an older version, without the changes saved since.")
             }
 
             Button {
@@ -301,8 +383,15 @@ Page {
         }
     }
 
+    HardwareKeyWait {
+        anchors.verticalCenter: parent.verticalCenter
+        visible: page.waitingForKey
+        slot: page.keySlot
+        onCancelled: vault.cancelKey()
+    }
+
     BusyLabel {
-        running: page.busy
+        running: page.busy && !page.waitingForKey
         text: vault.locking ? qsTr("Locking")
                             : page.creating ? qsTr("Creating database")
                             : page.adding ? qsTr("Adding database") : qsTr("Unlocking")

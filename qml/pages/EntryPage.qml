@@ -83,7 +83,7 @@ Page {
 
             MenuItem {
                 text: qsTr("Lock")
-                onClicked: vault.lock()
+                onClicked: vault.requestLock()
             }
             MenuItem {
                 text: qsTr("History")
@@ -94,7 +94,7 @@ Page {
             MenuItem {
                 text: qsTr("Delete")
                 visible: !page.isHistory
-                enabled: !vault.saving
+                enabled: !vault.busy
                 onClicked: {
                     remorse.execute(vault.deletesPermanently(page.entryId)
                                     ? qsTr("Deleting permanently")
@@ -108,23 +108,23 @@ Page {
             MenuItem {
                 text: qsTr("Restore")
                 visible: !page.isHistory && page.inRecycleBin
-                enabled: !vault.saving
+                enabled: !vault.busy
                 onClicked: {
-                    if (vault.restore(page.entryId))
-                        Notices.show(qsTr("Restored"), Notice.Short)
+                    Notices.show(vault.restore(page.entryId) ? qsTr("Restored")
+                                                             : qsTr("Not restored"), Notice.Short)
                 }
             }
             MenuItem {
                 text: qsTr("Move")
                 visible: !page.isHistory && !page.inRecycleBin
-                enabled: !vault.saving
+                enabled: !vault.busy
                 onClicked: pageStack.push(Qt.resolvedUrl("MovePage.qml"),
                                           { "itemId": page.entryId, "isGroup": false })
             }
             MenuItem {
                 text: qsTr("Edit")
                 visible: !page.isHistory && !page.inRecycleBin
-                enabled: !vault.saving
+                enabled: !vault.busy
                 onClicked: pageStack.push(Qt.resolvedUrl("EntryDialog.qml"),
                                           { "entryId": page.entryId })
             }

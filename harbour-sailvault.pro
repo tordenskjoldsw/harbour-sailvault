@@ -78,6 +78,9 @@ DISTFILES += \
     qml/components/PinInput.qml \
     qml/components/ProtectionComboBox.qml \
     qml/components/StrengthIndicator.qml \
+    qml/components/HardwareKeyComboBox.qml \
+    qml/components/HardwareKeyText.qml \
+    qml/components/HardwareKeyWait.qml \
     qml/components/SyncText.qml \
     qml/components/TwoLineLabel.qml \
     qml/cover/CoverPage.qml \
@@ -91,6 +94,8 @@ DISTFILES += \
     qml/pages/EntryPage.qml \
     qml/pages/ExcludedEntriesPage.qml \
     qml/pages/EntryDialog.qml \
+    qml/pages/HardwareKeyDialog.qml \
+    qml/pages/HardwareKeyPage.qml \
     qml/pages/HistoryPage.qml \
     qml/pages/MergePage.qml \
     qml/pages/MovePage.qml \
@@ -98,6 +103,7 @@ DISTFILES += \
     qml/pages/PasswordReportPage.qml \
     qml/pages/PinDialog.qml \
     qml/pages/QuickUnlockPage.qml \
+    qml/pages/RestoreDialog.qml \
     qml/pages/SaveCopyDialog.qml \
     qml/pages/AboutPage.qml \
     qml/pages/SettingsPage.qml \

@@ -10,7 +10,9 @@ Page {
     property var entries: []
 
     function include(entry) {
-        if (vault.setExcludedFromReports(entry.id, false))
+        if (!vault.setExcludedFromReports(entry.id, false))
+            Notices.show(qsTr("The entry could not be changed"), Notice.Short)
+        else
             entries = entries.filter(function (other) { return other.id !== entry.id })
     }
 
@@ -33,7 +35,7 @@ Page {
         PullDownMenu {
             MenuItem {
                 text: qsTr("Lock")
-                onClicked: vault.lock()
+                onClicked: vault.requestLock()
             }
         }
 
@@ -66,7 +68,7 @@ Page {
                 ContextMenu {
                     MenuItem {
                         text: qsTr("Include in report")
-                        enabled: !vault.saving && !vault.merging && !vault.reporting
+                        enabled: !vault.busy
                         onClicked: page.include(modelData)
                     }
                 }

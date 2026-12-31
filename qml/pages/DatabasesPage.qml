@@ -35,6 +35,22 @@ Page {
         })
     }
 
+    function restoreVersion(name, replaced) {
+        var dialog = pageStack.push(Qt.resolvedUrl("RestoreDialog.qml"),
+                                    { "name": name, "replaced": replaced })
+        dialog.accepted.connect(function() {
+            remorse.execute(replaced ? qsTr("Bringing back the replaced version")
+                                     : qsTr("Restoring the last opened version"), function() {
+                var restored = replaced ? vault.restoreReplacedVersion(name)
+                                        : vault.restoreOpenedVersion(name)
+                Notices.show(!restored ? qsTr("The version could not be restored")
+                             : replaced ? qsTr("Replaced version is back")
+                                        : qsTr("Last opened version restored"), Notice.Long)
+                listView.model = databases.names()
+            })
+        })
+    }
+
     allowedOrientations: Orientation.All
 
     RemorsePopup {
@@ -70,14 +86,32 @@ Page {
                 pageStack.pop()
             }
 
-            menu: ContextMenu {
-                MenuItem {
-                    text: qsTr("Save copy")
-                    onClicked: page.saveCopy(modelData)
-                }
-                MenuItem {
-                    text: qsTr("Delete")
-                    onClicked: page.removeDatabase(modelData)
+            // Created when it opens: finding out what it offers looks at files.
+            menu: Component {
+                ContextMenu {
+                    MenuItem {
+                        text: qsTr("Save copy")
+                        onClicked: page.saveCopy(modelData)
+                    }
+                    MenuItem {
+                        text: qsTr("Hardware key")
+                        onClicked: pageStack.push(Qt.resolvedUrl("HardwareKeyDialog.qml"),
+                                                  { "name": modelData })
+                    }
+                    MenuItem {
+                        text: qsTr("Restore last opened version")
+                        visible: databases.hasOpenedVersion(modelData)
+                        onClicked: page.restoreVersion(modelData, false)
+                    }
+                    MenuItem {
+                        text: qsTr("Bring back replaced version")
+                        visible: databases.hasReplacedVersion(modelData)
+                        onClicked: page.restoreVersion(modelData, true)
+                    }
+                    MenuItem {
+                        text: qsTr("Delete")
+                        onClicked: page.removeDatabase(modelData)
+                    }
                 }
             }
         }

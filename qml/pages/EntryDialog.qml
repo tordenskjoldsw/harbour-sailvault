@@ -11,10 +11,9 @@ Dialog {
     property string entryId
     readonly property bool editing: entryId.length > 0
 
-    // The vault takes no change while a save or merge runs; accepting then
-    // would drop the input.
+    // The text stays here while the vault is busy.
     canAccept: titleField.text.trim().length > 0 && vault.state === Vault.Unlocked
-               && !vault.saving && !vault.merging && !vault.reporting
+               && !vault.busy
     allowedOrientations: Orientation.All
 
     // A lock empties the dialog even if the page stack cannot close it at

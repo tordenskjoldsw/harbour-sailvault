@@ -11,7 +11,9 @@ Page {
     id: page
 
     property string path
-    readonly property bool merging: vault.merging
+    readonly property bool merging: vault.merging || vault.keyPrompt !== Vault.NoKeyPrompt || waiting
+    // The merge starts once the vault is free, such as after a sync.
+    property bool waiting: true
     property bool needsPassword
     property bool triedPassword
     // A KDBX file does not say whether a key file opens it, so the choice
@@ -19,6 +21,7 @@ Page {
     property bool useStoredKeyFile: databases.hasKeyFile(vault.databaseName)
     property string keyFilePath
     readonly property bool hasKeyFile: useStoredKeyFile || keyFilePath.length > 0
+    readonly property bool canTry: passwordField.text.length > 0 || hasKeyFile || keyBox.slot > 0
     property bool finished
     property string resultText
     property string errorText
@@ -34,6 +37,7 @@ Page {
         case Vault.InvalidKeyFile: return qsTr("The key file of this database does not open the file")
         case Vault.TooLarge: return qsTr("The file or its settings exceed the supported limits")
         case Vault.FileUnreadable: return qsTr("The file cannot be read")
+        case Vault.KeyNeeded: return qsTr("Not merged: the hardware key is needed")
         default: return qsTr("The file is damaged")
         }
     }
@@ -55,11 +59,16 @@ Page {
         return lines.join("\n")
     }
 
+    function start() {
+        if (waiting && !vault.busy)
+            waiting = !vault.mergeFile(path)
+    }
+
     function mergeWithPassword() {
-        if ((passwordField.text.length > 0 || hasKeyFile) && !merging) {
+        if (canTry && !vault.busy) {
             needsPassword = false
             triedPassword = true
-            vault.mergeFileWith(path, passwordField.text, keyFilePath, useStoredKeyFile)
+            vault.mergeFileWith(path, passwordField.text, keyFilePath, useStoredKeyFile, keyBox.slot)
             passwordField.text = ""
         }
     }
@@ -67,7 +76,10 @@ Page {
     allowedOrientations: Orientation.All
     backNavigation: !merging
 
-    Component.onCompleted: vault.mergeFile(path)
+    Component.onCompleted: {
+        keyBox.select(databases.hardwareKeySlot(vault.databaseName))
+        start()
+    }
 
     RemorsePopup {
         id: remorse
@@ -86,6 +98,7 @@ Page {
 
     Connections {
         target: vault
+        onBusyChanged: page.start()
         onMergeNeedsPassword: page.needsPassword = true
         onMergeFinished: {
             page.finished = true
@@ -130,7 +143,9 @@ Page {
 
             Paragraph {
                 visible: page.needsPassword
-                text: qsTr("This file does not open with the credentials of this database. Enter the master password of the file and choose its key file if it uses one.")
+                text: qsTr("This file does not open with the credentials of this database. Enter the master password of the file and choose its key file and hardware key if it uses them.")
+                      + (databases.hardwareKeySlot(vault.databaseName) > 0
+                         ? " " + qsTr("If you held another hardware key to the phone, go back and start again.") : "")
             }
 
             PasswordInput {
@@ -138,9 +153,11 @@ Page {
 
                 visible: page.needsPassword
                 label: qsTr("Master password of the file")
-                errorText: page.triedPassword ? qsTr("Wrong password or key file") : ""
+                errorText: !page.triedPassword ? ""
+                         : keyBox.slot > 0 ? qsTr("Wrong password, key file or hardware key")
+                                           : qsTr("Wrong password or key file")
                 focus: visible
-                EnterKey.enabled: text.length > 0 || page.hasKeyFile
+                EnterKey.enabled: page.canTry && !vault.busy
                 EnterKey.onClicked: page.mergeWithPassword()
             }
 
@@ -152,10 +169,16 @@ Page {
                 onClicked: pageStack.push(keyFilePicker)
             }
 
+            HardwareKeyComboBox {
+                id: keyBox
+
+                visible: page.needsPassword
+            }
+
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: page.needsPassword
-                enabled: passwordField.text.length > 0 || page.hasKeyFile
+                enabled: page.canTry && !vault.busy
                 text: qsTr("Merge")
                 onClicked: page.mergeWithPassword()
             }

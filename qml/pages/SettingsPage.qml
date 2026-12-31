@@ -99,7 +99,7 @@ Page {
                 id: syncItem
 
                 height: Theme.itemSizeMedium
-                enabled: !vault.saving && !vault.merging
+                enabled: !vault.busy
                 onClicked: pageStack.push(Qt.resolvedUrl(
                     sync.problem === Sync.Unconfirmed ? "SyncConfirmDialog.qml"
                                                       : "SyncSetupPage.qml"))
@@ -131,7 +131,7 @@ Page {
                 id: mergeItem
 
                 height: Theme.itemSizeMedium
-                enabled: !vault.saving && !vault.merging
+                enabled: !vault.busy
                 onClicked: pageStack.push(mergePicker)
 
                 TwoLineLabel {
@@ -160,7 +160,7 @@ Page {
                 id: importItem
 
                 height: Theme.itemSizeMedium
-                enabled: !vault.saving && !importer.busy
+                enabled: !vault.busy && !importer.busy
                 onClicked: pageStack.push(exportPicker)
 
                 TwoLineLabel {
