@@ -73,7 +73,8 @@ private:
     void startContact(const QString &tag);
     void transmit(uchar instruction, uchar parameter, const QByteArray &data,
                   const std::function<void(const QByteArray &answer, int status)> &reply);
-    void select();
+    // Tries the applications that can answer challenges, from this one on.
+    void select(size_t application);
     void answer(size_t index);
     void finish(int status);
     // Gives back everything taken from the NFC service.

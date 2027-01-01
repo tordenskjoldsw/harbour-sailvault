@@ -219,6 +219,11 @@ Protected:
   or a merge or sync with its save) and wiped at its end.
   `tools/run-quick-unlock-residue.sh` searches the memory of a locked
   process for the answers, the hashed password and the key file key.
+- The app tries the applications KeePassXC knows (YubiKey, Nitrokey 3,
+  Fidesmo) and sends challenges only to one that answers them. The
+  one-time password application of a YubiKey shares its name with the
+  Nitrokey's and would take a challenge for the command that stores an
+  account; it is told apart by the missing serial number and gets none.
 - Every request gets all its answers in one contact with one key. The core
   asks the challenge derived from the phone's `device-secret` first and
   last and the challenge of a save twice, and refuses a request whose

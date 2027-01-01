@@ -120,6 +120,8 @@ private slots:
 
     // The conversation over NFC.
     void answersARequestInOneContact();
+    void findsTheApplicationOfAKey_data();
+    void findsTheApplicationOfAKey();
     void usesAKeyThatAlreadyLiesThere();
     void worksWithoutTheServicesParameters();
     void saysWhatWentWrong_data();
@@ -517,6 +519,57 @@ void HardwareKeyTest::answersARequestInOneContact()
     QCOMPARE(m_nfc->challenges.size(), SaveChallenges);
     for (const QByteArray &challenge : m_nfc->challenges)
         QCOMPARE(challenge.size(), int(SV_KEY_CHALLENGE_LENGTH));
+    QTRY_VERIFY(everythingGivenBack());
+}
+
+void HardwareKeyTest::findsTheApplicationOfAKey_data()
+{
+    QTest::addColumn<QByteArray>("application");
+    QTest::addColumn<QByteArray>("selectAnswer");
+    QTest::addColumn<int>("tried");
+    QTest::addColumn<int>("expected");
+    const QByteArray yubiKey = QByteArray::fromHex("a0000005272001");
+    const QByteArray oath = QByteArray::fromHex("a0000005272101");
+    const QByteArray fidesmo = QByteArray::fromHex("a0000006170007534eaf01");
+    const auto row = [](const char *name, const QByteArray &application, const char *answer,
+                        int tried, int expected) {
+        QTest::newRow(name) << application << QByteArray::fromHex(answer) << tried << expected;
+    };
+    row("YubiKey", yubiKey, "050403010500", 1, SV_OK);
+    row("Nitrokey", oath, "790304100071080102030405060708" "8f0401020304", 2, SV_OK);
+    row("Nitrokey with a PIN", oath, "7903041000" "820108" "8f0401020304", 2, SV_OK);
+    row("Fidesmo", fidesmo, "050403010500", 3, SV_OK);
+    // What a YubiKey answers whose slots are switched off for NFC.
+    row("one-time passwords of a YubiKey", oath, "790305040371080102030405060708", 3,
+        StatusNotAKey);
+    row("the same with a password", oath,
+        "790305040371080102030405060708" "74080102030405060708" "7b0101", 3, StatusNotAKey);
+    // The tag of the serial number inside another field.
+    row("serial number in the name", oath, "790305040371088f04010203040506", 3, StatusNotAKey);
+    row("cut off serial number", oath, "79030410008f040102", 3, StatusNotAKey);
+    row("cut off field", oath, "790304100071", 3, StatusNotAKey);
+    row("empty answer", yubiKey, "", 3, StatusNotAKey);
+}
+
+void HardwareKeyTest::findsTheApplicationOfAKey()
+{
+    QFETCH(QByteArray, application);
+    QFETCH(QByteArray, selectAnswer);
+    QFETCH(int, tried);
+    QFETCH(int, expected);
+    FakeKey held = fixtureKey();
+    held.application = application;
+    held.selectAnswer = selectAnswer;
+    NfcKey key(access());
+    QSignalSpy started(&key, &NfcKey::contactStarted);
+    int status = -100;
+    key.ask(request(), Slot, [&](int result, CoreKeyRequest) { status = result; });
+    m_nfc->hold(held);
+    QTRY_COMPARE(status, expected);
+    QCOMPARE(m_nfc->selections.size(), tried);
+    QCOMPARE(started.count(), expected == SV_OK ? 1 : 0);
+    // Another application may take a challenge for a command.
+    QCOMPARE(m_nfc->challenges.size(), expected == SV_OK ? SaveChallenges : 0);
     QTRY_VERIFY(everythingGivenBack());
 }
 

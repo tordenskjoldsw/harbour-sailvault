@@ -10,7 +10,7 @@ ComboBox {
     }
 
     label: qsTr("Hardware key")
-    description: qsTr("A YubiKey with challenge-response, held to the phone over NFC")
+    description: qsTr("A key with challenge-response, such as a YubiKey, held to the phone over NFC")
     menu: ContextMenu {
         MenuItem { text: qsTr("None") }
         MenuItem { text: qsTr("Slot 2") }

@@ -35,7 +35,9 @@ The screenshots show a demo database with made-up data.
   NFC. As in KeePassXC the key is needed for unlocking and for every
   save; several changes can wait and be saved with one contact. Setting a
   key up is done in KeePassXC; USB keys and KDBX 3.1 files with a key are
-  not supported.
+  not supported. Tested with a YubiKey 5C NFC only. SailVault also looks for
+  the other keys KeePassXC knows, but going by its firmware source a
+  Nitrokey 3 cannot do challenge-response over NFC.
 - Add older KDBX 3.1 databases: SailVault stores them as KDBX 4 with the
   stronger Argon2id key derivation, and KeePassXC opens them as before.
   The original file stays unchanged.

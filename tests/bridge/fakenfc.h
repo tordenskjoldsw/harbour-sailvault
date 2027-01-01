@@ -27,12 +27,15 @@ private:
     QString m_address;
 };
 
-// A YubiKey in software: each slot that is set up answers HMAC-SHA1 in
+// A key in software, a YubiKey unless told otherwise: each slot that is set up answers HMAC-SHA1 in
 // variable-length mode, which drops the padding at the end of a challenge.
 struct FakeKey {
     QMap<int, QByteArray> secrets;
     bool isoDep = true;
     bool selectable = true;
+    // The name of its application and what that answers when selected.
+    QByteArray application = QByteArray::fromHex("a0000005272001");
+    QByteArray selectAnswer = QByteArray::fromHex("050403010500");
 };
 
 // The system's NFC service with one adapter, as far as the app uses it.
@@ -83,6 +86,8 @@ public:
     int parametersHeld = 0;
     int requestedParameters = 0;
     QList<QByteArray> challenges;
+    // The applications asked for, of all contacts.
+    QList<QByteArray> selections;
 
 private:
     QStringList tags() const;

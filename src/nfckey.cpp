@@ -32,6 +32,44 @@ const int StatusWordOk = 0x9000;
 // The key answers the selection with its status, firmware version first.
 const int MinSelectAnswer = 3;
 const int MaxSelectAnswer = 256;
+const char SerialNumberTag = '\x8f';
+const int SerialNumberLength = 4;
+
+// An application on a key that answers challenges the way a YubiKey does.
+struct Application {
+    QByteArray name;
+    // Whether other keys have an application of this name that does not.
+    bool shared;
+};
+
+// The names KeePassXC tries, in its order.
+const Application Applications[] = {
+    {QByteArray::fromHex("a0000005272001"), false}, // YubiKey
+    {QByteArray::fromHex("a0000005272101"), true}, // Nitrokey 3
+    {QByteArray::fromHex("a0000006170007534eaf01"), false}, // Fidesmo
+};
+const size_t ApplicationCount = sizeof(Applications) / sizeof(Applications[0]);
+
+// A Nitrokey names its serial number when it is selected. The one-time
+// password application of a YubiKey has the same name and no such field; to it
+// a challenge is the command that stores an account, so it must not get one.
+bool namesSerialNumber(const QByteArray &answer)
+{
+    int position = 0;
+    while (position + 2 <= answer.size()) {
+        const int length = static_cast<uchar>(answer.at(position + 1));
+        if (answer.at(position) == SerialNumberTag)
+            return length == SerialNumberLength && position + 2 + length <= answer.size();
+        position += 2 + length;
+    }
+    return false;
+}
+
+bool answersChallenges(const Application &application, const QByteArray &answer, int status)
+{
+    return status == StatusWordOk && answer.size() >= MinSelectAnswer
+        && answer.size() <= MaxSelectAnswer && (!application.shared || namesSerialNumber(answer));
+}
 
 bool isObjectPath(const QString &path)
 {
@@ -243,7 +281,7 @@ void NfcKey::startContact(const QString &tag)
              call(tag, TagInterface, QStringLiteral("Acquire"), {true},
                   [this](const QDBusMessage &acquired) {
                       if (acquired.type() == QDBusMessage::ReplyMessage)
-                          select();
+                          select(0);
                       else
                           finish(StatusKeyRemoved);
                   });
@@ -269,13 +307,16 @@ void NfcKey::transmit(uchar instruction, uchar parameter, const QByteArray &data
          });
 }
 
-void NfcKey::select()
+void NfcKey::select(size_t application)
 {
-    transmit(SelectInstruction, SelectByName, QByteArray::fromHex("a0000005272001"),
-             [this](const QByteArray &answered, int status) {
-                 if (status != StatusWordOk || answered.size() < MinSelectAnswer
-                     || answered.size() > MaxSelectAnswer) {
-                     finish(StatusNotAKey);
+    if (application == ApplicationCount) {
+        finish(StatusNotAKey);
+        return;
+    }
+    transmit(SelectInstruction, SelectByName, Applications[application].name,
+             [this, application](const QByteArray &answered, int status) {
+                 if (!answersChallenges(Applications[application], answered, status)) {
+                     select(application + 1);
                      return;
                  }
                  const int run = m_run;

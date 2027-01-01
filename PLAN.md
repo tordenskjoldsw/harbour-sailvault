@@ -713,6 +713,17 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   - A database with the key alone opens (decision of 2026-12-29 below).
     Setting a key up, changing or removing it is left to KeePassXC, as the
     app cannot change credentials at all. New databases have none.
+  - Other keys (2026-12-31): the bridge selects the three applications
+    KeePassXC tries (`YubiKeyInterfacePCSC.h`), YubiKey, Nitrokey 3 and
+    Fidesmo. `A0000005272101` is also the OATH application of a YubiKey,
+    where instruction 0x01 is PUT, so it counts only when its answer to the
+    selection has the serial number (tag 0x8F), as in every version of
+    Nitrokey's secrets app with challenge-response. Checked against the
+    sources and the simulated key, not with a real Nitrokey or Fidesmo key.
+    Going by its firmware source the Nitrokey 3 cannot answer over NFC:
+    the secrets are in the external flash, which is replaced by empty RAM
+    when NFC powers the key (read in 1.7.0, 1.8.3 and 2.0.0), and from
+    1.9.0 on the application is not started then either.
   - KDBX 3.1 with a hardware key is refused with a message: KeePassXC uses
     another scheme there, which could not be checked against a real file.
   - Quick unlock: PIN and key together (decided, see below). The ticket holds

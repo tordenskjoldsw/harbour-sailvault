@@ -225,10 +225,13 @@ void FakeNfc::transmit(const QDBusMessage &message)
     const QByteArray data = arguments.at(4).toByteArray();
     const FakeKey key = m_held.value(message.path());
     if (instruction == 0xa4) {
-        ++contacts;
+        // Each contact starts with the application of a YubiKey.
+        if (data == FakeKey().application)
+            ++contacts;
+        selections.append(data);
         m_challenge = 0;
-        if (key.selectable && data == QByteArray::fromHex("a0000005272001"))
-            answer(QByteArray::fromHex("050403010500"), 0x9000);
+        if (key.selectable && data == key.application)
+            answer(key.selectAnswer, 0x9000);
         else
             answer(QByteArray(), 0x6a82);
         return;
