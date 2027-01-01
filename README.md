@@ -183,6 +183,7 @@ the toolchain is installed.
 
 ```sh
 rustup toolchain install 1.95.0 --profile minimal \
+    --component rustfmt,clippy \
     --target aarch64-unknown-linux-gnu --target armv7-unknown-linux-gnueabihf
 tools/build-core.sh
 sfdk config --global --push target SailfishOS-5.1.0.11-aarch64

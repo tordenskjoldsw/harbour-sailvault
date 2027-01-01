@@ -6,8 +6,9 @@
 #
 # Needs cargo with rustfmt and clippy, keepassxc-cli, Qt 5 with qmake, mono
 # with mcs and KeePass 2. --full also needs clang, g++ and network access.
-# The core is tested and built for the phone with the Rust version named in
-# core/Cargo.toml; rustup must have it with both targets (README.md).
+# The core is checked, tested and built for the phone with the Rust version
+# named in core/Cargo.toml, so a new Rust release with new lints changes
+# nothing here; rustup must have it with both targets (README.md).
 #
 # Usage: tools/run-checks.sh          # the checks for every change
 #        tools/run-checks.sh --full   # also the checks of the vendored
@@ -44,9 +45,9 @@ step() {
 manifest=core/Cargo.toml
 core_rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' "$manifest")
 
-step "core format" cargo fmt --manifest-path "$manifest" --check
-step "core clippy" cargo clippy --offline --locked --manifest-path "$manifest" \
-    --all-targets -- -D warnings
+step "core format" cargo "+$core_rust" fmt --manifest-path "$manifest" --check
+step "core clippy" cargo "+$core_rust" clippy --offline --locked \
+    --manifest-path "$manifest" --all-targets -- -D warnings
 step "core tests (Rust $core_rust)" cargo "+$core_rust" test --offline --locked \
     --manifest-path "$manifest" --target-dir "core/target/rust-$core_rust"
 step "core builds for the phone" tools/build-core.sh

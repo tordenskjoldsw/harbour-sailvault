@@ -33,13 +33,13 @@ jobs:
             keepassxc keepass2 mono-mcs qtbase5-dev qt5-qmake clang g++ dbus
           keepassxc-cli --version
 
-      - name: Install the Rust versions
+      - name: Install Rust
         run: |
           core_rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' core/Cargo.toml)
           rustup toolchain install "$core_rust" --profile minimal \
+            --component rustfmt,clippy \
             --target aarch64-unknown-linux-gnu --target armv7-unknown-linux-gnueabihf
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          rustup default "$core_rust"
 
       - name: Run the checks
         run: tools/run-checks.sh --full
