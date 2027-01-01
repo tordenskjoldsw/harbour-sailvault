@@ -1,3 +1,16 @@
+* Sat Jan 02 2027 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.9.0-1
+- Optional quick unlock with a PIN, off by default, for 1 to 12 hours; one
+  wrong PIN asks for the master password again
+- Open and save databases that KeePassXC protected with a YubiKey
+  (challenge-response), over NFC; every save needs the key
+- New permission: NFC, used only to ask the hardware key
+- Unlock faster: Argon2 runs on several cores
+- Restore the last opened version of a database from the database list
+- Say at the next start when changes were not saved before the app closed
+- Keep incomplete backups and failed saves from pushing out good backups
+- Leave no key in memory after the database locks; up to 0.8.4 a copy
+  could stay there
+
 * Wed Dec 30 2026 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.8.4-1
 - Fix data loss when a sync, a merge, a password report or a failed save
   met: every change is saved before it is announced or uploaded

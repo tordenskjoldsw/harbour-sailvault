@@ -13,9 +13,12 @@ my passwords on my phone, in a format I control, in an app that runs
 sandboxed. SailVault is written for Sailfish OS 5.2 and tested on the Jolla
 Phone (aarch64).
 
-**Status:** version 0.8.4. Reading, editing, importing, merging and sync
-through Nextcloud are done and tested on the device. It is available in
-the Jolla Store (Harbour).
+**Status:** version 0.9.0, the last big step before 1.0.0. Reading, editing,
+importing, merging, sync through Nextcloud, the quick unlock and the
+YubiKey are done and tested on the device. 1.0.0 will mean that this has
+proven itself in daily use, not that development ends. SailVault is
+available in the Jolla Store (Harbour), where updates arrive later than
+here.
 
 <p align="center">
   <img src="docs/images/screenshot-1-entries.jpg" width="30%" alt="Entry list with groups and entries">

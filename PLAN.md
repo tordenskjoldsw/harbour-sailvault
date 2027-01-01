@@ -154,7 +154,7 @@ The phone holds the primary copy, so a writer bug can destroy real data.
 - Keep the last 3 versions as backups in the app's private data directory
   (`~/.local/share/de.tordenskjold/sailvault/backups/`), never next to the
   database; delete them when the master password or key file changes
-- On the branch `feature/nfc`: next to the three, keep the version the last
+- Since 0.9.0: next to the three, keep the version the last
   unlock really opened (`<name>-opened.kdbx`), written at the first save
   after that unlock in addition to the usual backup, and replaced only
   after a later unlock proved a newer file. It can be restored from the
@@ -650,8 +650,8 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   scanning QR codes, which needs the `Camera` permission.
 - Hardware key over NFC (raised 2026-12-29): whether SailVault supports
   KeePassXC's challenge-response (HMAC-SHA1) with a YubiKey. Implemented
-  on the branch `feature/nfc` (2026-12-31), reviewed twice and tested on
-  the phone; not released, and the release is not decided.
+  on 2026-12-31, reviewed twice and tested on the phone; planned for
+  0.9.0.
   Verified on the Jolla Phone (2026-12-31, Sailfish OS 5.2, nfcd 1.2.6,
   daemon interface version 5, YubiKey 5C NFC with firmware 5.8.0):
   - A sandboxed test app with the Sailjail permission `NFC` alone got 5 of
@@ -1084,7 +1084,9 @@ Decided:
   with its key file and backups; saves still write backups.
 - Versioning (2026-10-03): Semantic Versioning. A new feature raises the
   minor version, a release with fixes only the patch version; 1.0.0 comes
-  after the first Harbour round and outside feedback, not before. Releases
+  after the first Harbour round and outside feedback, not before. 1.0.0
+  says that the app has proven itself, not that it gets no more features;
+  0.9.0 (quick unlock, hardware key) comes first (2026-12-31). Releases
   are tagged `<major>.<minor>.<patch>` without a prefix (sfdk derives the
   package version from the tag; Harbour accepts digits and dots only).
   Before tagging, the spec version and `rpm/harbour-sailvault.changes` are

@@ -21,8 +21,8 @@ device yet.
 | Secret of this phone for the PIN | `~/.local/share/de.tordenskjold/sailvault/device-secret`, random, unencrypted, owner-only permissions; opens nothing by itself |
 | Clipboard content | The system clipboard, for up to 30 seconds after a copy |
 | Backups | `~/.local/share/de.tordenskjold/sailvault/backups/`: the three newest versions the app replaced, encrypted like the database |
-| Kept versions (branch `feature/nfc`) | Same directory: the version the last unlock opened (`<name>-opened.kdbx`) and the file the last restore replaced (`<name>-replaced.kdbx`), one each per database, encrypted like the database, without a time limit, removed with the database |
-| Slot of the hardware key per database, and a mark that a database had unsaved changes (branch `feature/nfc`) | `settings.ini`; a number and a flag, no content, no secret |
+| Kept versions | Same directory: the version the last unlock opened (`<name>-opened.kdbx`) and the file the last restore replaced (`<name>-replaced.kdbx`), one each per database, encrypted like the database, without a time limit, removed with the database |
+| Slot of the hardware key per database, and a mark that a database had unsaved changes | `settings.ini`; a number and a flag, no content, no secret |
 | Name of the last database, ETag and file digest of the last sync | `~/.config/de.tordenskjold/sailvault/settings.ini` (no secrets) |
 | Nextcloud app password, server, login name, path, pinned certificate | The entry "Nextcloud sync (SailVault)" of the database, encrypted like every entry; in RAM while a sync runs, also in Qt buffers that cannot be wiped |
 | Copy of the database on Nextcloud | The user's Nextcloud, encrypted like the database |
@@ -79,7 +79,7 @@ Protected:
   previous file goes to the backups, encrypted as it was. A version another
   program had written is kept as a separate backup outside the rotation.
   The version an unlock really opened is kept too, outside the rotation,
-  until a later unlock proved a newer one (branch `feature/nfc`).
+  until a later unlock proved a newer one.
 - `/home` is LUKS-encrypted on the Jolla Phone (checked on 5.2.0.18), which
   protects the files while the phone is off.
 
@@ -201,7 +201,7 @@ Limits:
   password, like any change that was discarded. The app says so when
   turning the PIN off could not be saved.
 
-#### Hardware key (YubiKey over NFC, branch `feature/nfc`, not released)
+#### Hardware key (YubiKey over NFC)
 
 A database that KeePassXC protected with a YubiKey (HMAC-SHA1
 challenge-response) needs the key's answer to the KDF seed of the file,
