@@ -157,6 +157,34 @@ the entry list and open the same file in KeePassXC through the Nextcloud
 client on your computer. Without Nextcloud, **Merge with file** brings the
 changes of a newer copy from your computer into the phone's database.
 
+## Using a YubiKey
+
+The key has to support challenge-response (HMAC-SHA1) and NFC, such as the
+YubiKey 5 NFC and 5C NFC; I tested the 5C NFC. Yubico's "Security Key"
+models only do FIDO, so they work neither here nor in KeePassXC.
+
+To add a key to a database you already have in SailVault:
+
+1. On your computer, set up slot 2 of the key for challenge-response with
+   Yubico Authenticator. This overwrites what the slot held before. Write
+   down the secret and keep it somewhere safe: without the key or its
+   secret, nobody can open the database.
+2. In SailVault, long press the database in the database list and choose
+   "Save copy". Give the copy a new name and move it to your computer.
+3. Open the copy in KeePassXC, go to Database > Database Security > Add
+   additional protection > Add Challenge Response, choose your key and save.
+4. Move the file back to the phone, choose "Add existing database" in
+   SailVault and set "Hardware key" to "Slot 2". A PIN has to be set again.
+   If you use the Nextcloud sync, set it up again with a new file name on
+   the server.
+5. Once everything works, delete the old database and its copies, also on
+   Nextcloud: they still open without the key.
+
+Every save needs the key, but any one key is enough. Backup keys set up with
+the same secret open the latest version too, as nothing about the database
+is stored on a key. To save several changes with one contact, choose "Not
+now" and then "Save" in the pulley menu of the list.
+
 ## Moving from Bitwarden or Vaultwarden
 
 1. In the Bitwarden web vault, export your vault as **.json** or as
