@@ -42,7 +42,8 @@ Rust core                 KDBX4 parsing and writing, KDF, encryption, search
   bounds on header size, KDF parameters (AES-KDF up to 1e9 rounds; Argon2 up
   to 1 GiB, 1000 iterations and 64 GiB of memory times iterations), payload
   (256 MiB), decompressed XML (512 MiB), XML depth (128), attributes per
-  element (64) and attachment count. The header hash is checked before the
+  element (64), attachment count and key files (32 MiB, of which an XML key
+  file may have 1 MiB; any other file is only hashed). The header hash is checked before the
   KDF runs. Decrypted buffers, text nodes, cipher states (AES, ChaCha20,
   Twofish) and the Argon2 working memory are zeroized when dropped; the
   keystream for protected values is dropped right after parsing; errors

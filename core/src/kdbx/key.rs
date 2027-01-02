@@ -117,6 +117,11 @@ impl KeyParts {
     }
 }
 
+/// KeePass writes XML key files of a few hundred bytes. Any other file can be a
+/// key file too and may be much larger, but is only hashed: the parser gets no
+/// more than this.
+const MAX_XML_KEY_FILE_LENGTH: usize = 1 << 20;
+
 /// Mirrors KeePassXC's `FileKey::load`: XML key file v1/v2, then a raw
 /// 32-byte file, then 64 hex characters, otherwise the SHA-256 of the file.
 fn key_file_key(content: &[u8]) -> Result<Zeroizing<[u8; KEY_LENGTH]>> {
@@ -148,8 +153,7 @@ fn xml_key_file(content: &[u8]) -> Result<Option<Zeroizing<[u8; KEY_LENGTH]>>> {
     let mut path: Vec<Vec<u8>> = Vec::new();
     let mut version = None;
     let mut hash = None;
-    // Reserved up front: the key data is at most as long as the file.
-    let mut data = Zeroizing::new(String::with_capacity(content.len()));
+    let mut data = Zeroizing::new(String::new());
     let mut root_seen = false;
 
     loop {
@@ -164,6 +168,12 @@ fn xml_key_file(content: &[u8]) -> Result<Option<Zeroizing<[u8; KEY_LENGTH]>>> {
                     if name != b"KeyFile" {
                         return Ok(None);
                     }
+                    if content.len() > MAX_XML_KEY_FILE_LENGTH {
+                        return Err(KdbxError::InvalidKeyFile);
+                    }
+                    // At most as long as the file, so it never moves and
+                    // leaves no unwiped copy.
+                    data.reserve_exact(content.len());
                     root_seen = true;
                 }
                 if path.len() == 2 && path[1] == b"Key" && name == b"Data" {
@@ -293,6 +303,31 @@ mod tests {
         assert_eq!(
             key(foreign_xml),
             <[u8; 32]>::from(Sha256::digest(foreign_xml))
+        );
+    }
+
+    #[test]
+    fn large_files_are_hashed_but_not_parsed() {
+        let length = MAX_XML_KEY_FILE_LENGTH + 1;
+        let photo: Vec<u8> = (0..length).map(|index| (index % 251) as u8).collect();
+        let text = vec![b'a'; length];
+        let foreign_xml = format!("<Other>{}</Other>", "a".repeat(length)).into_bytes();
+        for file in [photo, text, foreign_xml] {
+            assert_eq!(key(&file), <[u8; 32]>::from(Sha256::digest(&file)));
+        }
+
+        let xml = |padding: usize| {
+            format!(
+                "<KeyFile><Meta><Version>1.00</Version></Meta><Key><Data>{}</Data></Key>{}</KeyFile>",
+                STANDARD.encode([7u8; 32]),
+                " ".repeat(padding)
+            )
+        };
+        let fitting = xml(MAX_XML_KEY_FILE_LENGTH - xml(0).len());
+        assert_eq!(key(fitting.as_bytes()), [7u8; 32]);
+        assert_eq!(
+            key_file_key(xml(length).as_bytes()).map(|_| ()),
+            Err(KdbxError::InvalidKeyFile)
         );
     }
 

@@ -74,6 +74,7 @@ class Vault : public QObject
     // unlock still waits.
     Q_PROPERTY(Error keyProblem READ keyProblem NOTIFY keyStateChanged)
     Q_PROPERTY(int clipboardClearSeconds READ clipboardClearSeconds CONSTANT)
+    Q_PROPERTY(int maxKeyFileMegabytes READ maxKeyFileMegabytes CONSTANT)
 
 public:
     enum State {
@@ -88,6 +89,7 @@ public:
         WrongCredentials,
         WrongPin,
         InvalidKeyFile,
+        KeyFileTooLarge,
         NotKdbx,
         UnsupportedFormat,
         Corrupted,
@@ -172,6 +174,7 @@ public:
     // locks.
     QStringList addedOriginals() const;
     int clipboardClearSeconds() const;
+    int maxKeyFileMegabytes() const;
     bool quickUnlockReady() const;
     int quickUnlockHours() const;
     bool loadingQuickUnlock() const;

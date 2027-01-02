@@ -1080,6 +1080,13 @@ Decided:
   keep a crafted file from blocking the app. A warning with a time
   estimate for slow but feasible parameters can come later (Phase 7); it
   does not lift the limits.
+- Key file size (2027-01-02, after a forum report that could not add a
+  database; the cause there is not confirmed yet): up to 32 MiB instead of
+  1 MiB. KeePassXC takes any file as a key file, its documentation names a
+  holiday picture, and has no limit. SailVault keeps one, since the whole
+  file is in memory while it is hashed. XML key files stay at 1 MiB, so
+  the parser gets no more crafted input than before; a larger one is
+  refused, not hashed. A key file above the limit has a message of its own.
 - Wording (2026-10-04): "established crates" instead of "audited", since
   not every crate in use has a formal audit (sections 5 and 12).
 - Nextcloud conflict files (2026-10-04): recorded as a known limit in

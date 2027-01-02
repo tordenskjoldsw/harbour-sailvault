@@ -13,11 +13,14 @@ enum DatabaseFileStatus {
     StatusFileExists = -4,
     StatusFileChanged = -5,
     // A KDBX 3 file, for which hardware keys are not supported.
-    StatusKdbx3HardwareKey = -6
+    StatusKdbx3HardwareKey = -6,
+    StatusKeyFileTooLarge = -7
 };
 
 const qint64 MaxDatabaseBytes = 256 * 1024 * 1024;
-const qint64 MaxKeyFileBytes = 1024 * 1024;
+// Any file can be a key file in KeePassXC, also a photo. The whole file is in
+// memory while it is hashed.
+const qint64 MaxKeyFileBytes = 32 * 1024 * 1024;
 
 // Reads a regular file of at most maxBytes into one exact allocation of the
 // size seen at open time, so a file swapped while reading cannot grow the

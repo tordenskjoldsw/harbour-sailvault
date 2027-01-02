@@ -92,8 +92,11 @@ int readAndOpen(const QString &databasePath, const QString &keyFilePath,
                 QByteArray &keyFile)
 {
     int status = readUnlessAnswered(databasePath, file);
-    if (status == SV_OK && !keyFilePath.isEmpty())
+    if (status == SV_OK && !keyFilePath.isEmpty()) {
         status = readBoundedFile(keyFilePath, MaxKeyFileBytes, keyFile);
+        if (status == StatusTooLarge)
+            status = StatusKeyFileTooLarge;
+    }
     if (status != SV_OK)
         return status;
     // KDBX distinguishes "no password" from an empty one. Like KeePassXC,

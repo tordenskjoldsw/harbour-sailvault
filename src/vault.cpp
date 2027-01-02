@@ -48,6 +48,8 @@ Vault::Error errorFor(int status)
         return Vault::WrongCredentials;
     case SV_INVALID_KEY_FILE:
         return Vault::InvalidKeyFile;
+    case StatusKeyFileTooLarge:
+        return Vault::KeyFileTooLarge;
     case SV_NOT_KDBX:
         return Vault::NotKdbx;
     case SV_UNSUPPORTED_FORMAT:
@@ -375,6 +377,11 @@ bool Vault::bringBackVersion(const QString &name, KeptVersion kept)
         setError(NoError);
     }
     return bringBack(Databases::databasePath(name), Databases::backupDirectory(), kept) == SV_OK;
+}
+
+int Vault::maxKeyFileMegabytes() const
+{
+    return static_cast<int>(MaxKeyFileBytes / (1024 * 1024));
 }
 
 int Vault::clipboardClearSeconds() const

@@ -35,6 +35,7 @@ Page {
         case Vault.NotKdbx: return qsTr("This file is not a KeePass database")
         case Vault.UnsupportedFormat: return qsTr("This database uses an unsupported format")
         case Vault.InvalidKeyFile: return qsTr("The key file of this database does not open the file")
+        case Vault.KeyFileTooLarge: return qsTr("The key file is larger than %1 MB").arg(vault.maxKeyFileMegabytes)
         case Vault.TooLarge: return qsTr("The file or its settings exceed the supported limits")
         case Vault.FileUnreadable: return qsTr("The file cannot be read")
         case Vault.KeyNeeded: return qsTr("Not merged: the hardware key is needed")

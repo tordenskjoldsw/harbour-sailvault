@@ -39,7 +39,8 @@ Page {
     readonly property bool pinComplete: pinField.text.length >= 6
     readonly property bool passwordError: vault.error === Vault.WrongCredentials
                                           || vault.error === Vault.WrongPin
-    readonly property bool keyFileError: adding && vault.error === Vault.InvalidKeyFile
+    readonly property bool keyFileError: adding && (vault.error === Vault.InvalidKeyFile
+                                                     || vault.error === Vault.KeyFileTooLarge)
     readonly property string hardwareKeyError: keyText.problem(vault.error, keySlot)
     readonly property bool databaseError: vault.error !== Vault.NoError && !passwordError
                                           && !keyFileError && hardwareKeyError.length === 0
@@ -68,6 +69,7 @@ Page {
             return keySlot > 0 ? qsTr("Wrong PIN or hardware key, enter the master password")
                                : qsTr("Wrong PIN, enter the master password")
         case Vault.InvalidKeyFile: return qsTr("The key file is not valid")
+        case Vault.KeyFileTooLarge: return qsTr("The key file is larger than %1 MB. Choose a smaller one in KeePassXC").arg(vault.maxKeyFileMegabytes)
         case Vault.NotKdbx: return qsTr("This file is not a KeePass database")
         case Vault.UnsupportedFormat: return qsTr("This database uses an unsupported format")
         case Vault.Corrupted: return qsTr("The database is damaged")

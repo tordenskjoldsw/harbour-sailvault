@@ -1,6 +1,7 @@
 // Reopening a locked database with a PIN through the real Vault and core:
 // one attempt, a time limit from the master password on, which is needed to
 // set a PIN, and nothing kept across a restart or for another database.
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -101,6 +102,8 @@ private slots:
     void aSimplePatternIsAWrongPin();
     void aPinIsNotSetDuringASave();
     void aPinThatWasNotSavedOpensNothing();
+    void aPhotoCanBeTheKeyFile();
+    void aKeyFileThatIsTooLargeIsNamed();
     void anAddedDatabaseLosesItsPin();
     void worksWithAKeyFile();
     void aLockDuringAPinUnlockEndsThePin();
@@ -126,6 +129,8 @@ private slots:
     void failedSavesKeepTheBackups();
 
 private:
+    // A copy of the database that KeePassXC protected with this key file too.
+    QString copyWithKeyFile(const QByteArray &keyFile);
     void waitFor(Vault::State state);
     void waitForSave();
     void enable(int hours);
@@ -501,6 +506,62 @@ void QuickUnlockTest::aPinThatWasNotSavedOpensNothing()
     m_vault->lock();
     QVERIFY(!m_vault->quickUnlockReady());
     QCOMPARE(m_vault->error(), Vault::ChangesDiscarded);
+}
+
+QString QuickUnlockTest::copyWithKeyFile(const QByteArray &keyFile)
+{
+    const QString copy = m_home->filePath(QStringLiteral("copy.kdbx"));
+    const QString keyPath = m_home->filePath(QStringLiteral("photo.jpg"));
+    QFile file(keyPath);
+    if (!QFile::copy(Databases::databasePath(Name), copy) || !file.open(QIODevice::WriteOnly)
+        || file.write(keyFile) != keyFile.size())
+        return QString();
+    file.close();
+    keepassxc({QStringLiteral("db-edit"), QStringLiteral("-q"), QStringLiteral("--set-key-file"),
+               keyPath, copy}, {Password});
+    m_vault->lock();
+    m_vault->setSourcePath(copy);
+    m_vault->setSourceKeyFilePath(keyPath);
+    return copy;
+}
+
+void QuickUnlockTest::aPhotoCanBeTheKeyFile()
+{
+    QByteArray photo("\xff\xd8\xff\xe0", 4);
+    while (photo.size() < 5 * 1024 * 1024)
+        photo += QCryptographicHash::hash(photo.right(32), QCryptographicHash::Sha256);
+    const QString copy = copyWithKeyFile(photo);
+    QVERIFY(!copy.isEmpty());
+    // KeePassXC wants the key file now.
+    QVERIFY(keepassxc({QStringLiteral("ls"), QStringLiteral("-q"), copy}, {Password}).isEmpty());
+
+    const QString name = QStringLiteral("Photo");
+    m_vault->addDatabase(name, Password, Vault::KdfStandard);
+    QTRY_VERIFY_WITH_TIMEOUT(m_vault->state() != Vault::Unlocking, TimeoutMs);
+    QCOMPARE(m_vault->error(), Vault::NoError);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+    QCOMPARE(readFile(Databases::keyFilePath(name)), photo);
+
+    enable(6);
+    m_vault->lock();
+    unlock(Password);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+    m_vault->lock();
+    unlockWithPin(Pin);
+    QCOMPARE(m_vault->state(), Vault::Unlocked);
+}
+
+void QuickUnlockTest::aKeyFileThatIsTooLargeIsNamed()
+{
+    const QByteArray video(m_vault->maxKeyFileMegabytes() * 1024 * 1024 + 1, 'v');
+    QVERIFY(!copyWithKeyFile(video).isEmpty());
+    const QString name = QStringLiteral("Video");
+    m_vault->addDatabase(name, Password, Vault::KdfStandard);
+    QTRY_VERIFY_WITH_TIMEOUT(m_vault->state() != Vault::Unlocking, TimeoutMs);
+    QCOMPARE(m_vault->state(), Vault::Locked);
+    QCOMPARE(m_vault->error(), Vault::KeyFileTooLarge);
+    QVERIFY(!Databases::exists(name));
+    QVERIFY(!Databases::hasKeyFile(name));
 }
 
 void QuickUnlockTest::anAddedDatabaseLosesItsPin()
