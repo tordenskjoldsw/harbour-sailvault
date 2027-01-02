@@ -1006,9 +1006,13 @@ Decided:
   password, remote path and pinned certificate are stored in an entry of
   the database, marked by entry CustomData, not in Sailfish Secrets and not
   taken from the system's Nextcloud account. Reasons (research of
-  2026-10-04): the system account is only readable by privileged apps
-  ("Only privileged applications are able to access account information",
-  Sailfish Accounts and SSO docs), which Harbour does not allow; Sailfish
+  2026-10-04, corrected 2027-01-02): the Sailfish Accounts and SSO docs say
+  "Only privileged applications are able to access account information",
+  but Harbour's lists allow the `Accounts` permission and
+  `Sailfish.Accounts`; whether a sandboxed app can read the credentials of
+  the system's Nextcloud account is untested. It is not used either way:
+  Sailjail describes the permission as "Create, modify and delete
+  accounts", too much to save one login; Sailfish
   Secrets reads without a dialog with `DeviceLockKeepUnlocked`, but its
   daemon derives the device-lock key from an empty lock code, so at rest
   only file permissions protect it. In the database the password has the
