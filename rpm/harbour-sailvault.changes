@@ -1,3 +1,8 @@
+* Sat Jan 02 2027 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.9.1-1
+- Accept key files up to 32 MiB; a key file over 1 MiB, such as a photo,
+  could not be used
+- Say so when a key file is too large, instead of naming the database
+
 * Sat Jan 02 2027 Tobias Kaminski <instance_maintainer@protonmail.com> - 0.9.0-1
 - Optional quick unlock with a PIN, off by default, for 1 to 12 hours; one
   wrong PIN asks for the master password again

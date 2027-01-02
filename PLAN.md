@@ -1087,6 +1087,9 @@ Decided:
   file is in memory while it is hashed. XML key files stay at 1 MiB, so
   the parser gets no more crafted input than before; a larger one is
   refused, not hashed. A key file above the limit has a message of its own.
+  Verified on the Jolla Phone (2027-01-02): a database with a key file of
+  1.4 MiB was added and unlocked again, and one over 32 MiB was named.
+  Released in 0.9.1.
 - Wording (2026-10-04): "established crates" instead of "audited", since
   not every crate in use has a formal audit (sections 5 and 12).
 - Nextcloud conflict files (2026-10-04): recorded as a known limit in
