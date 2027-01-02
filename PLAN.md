@@ -648,6 +648,24 @@ Part B - sync with Nextcloud over WebDAV (section 8):
   If yes: codes computed in the core (SailToken's `core/src/otp/`), no
   HOTP (its counter clashes with the sync), and a separate decision on
   scanning QR codes, which needs the `Camera` permission.
+- Changing credentials and setting up a hardware key in the app (raised
+  2027-01-02): stay a non-goal (section 4), or let the app change the
+  master password and key file, and add a hardware key to a database or
+  remove it. Undecided until the implementation has been looked at more
+  closely; the 0.9.0 release notes name it as a possible later feature,
+  without a version or a promise.
+  For: without KeePassXC nobody can use a hardware key with SailVault, and
+  the app cannot change the master password either.
+  Against: a mistake can lock users out of their database.
+  To settle first:
+  - A wrong answer cannot be noticed at a save, so the new file would have
+    to be opened with a second contact before it replaces the old one.
+  - The warning about a lost key, and a second key with the same secret.
+  - The sync while the copy on Nextcloud still has the old credentials.
+  - Older backups, which still open with the old credentials.
+  - PIN settings, which are sealed with the old composite key.
+  If yes, the decision of 2026-12-29 applies: a key only together with a
+  password. Writing the secret to the key itself is not planned.
 - Hardware key over NFC (raised 2026-12-29): whether SailVault supports
   KeePassXC's challenge-response (HMAC-SHA1) with a YubiKey. Implemented
   on 2026-12-31, reviewed twice and tested on the phone; planned for
